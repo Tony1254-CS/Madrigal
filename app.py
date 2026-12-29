@@ -544,6 +544,8 @@ TOOLS = [
     {"type": "function", "function": {"name": "edit_file", "description": "Replace target text with replacement text in an existing file. Supports either a single (target, replacement) pair or an `edits` array of multiple non-overlapping {target, replacement} hunks. Uses exact matching first, with a line-whitespace-tolerant fallback if indentation differs.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["target", "replacement"]}}}, "required": ["path"]}}},
     {"type": "function", "function": {"name": "apply_patch", "description": "Apply a unified diff patch (--- a/file / +++ b/file / @@ ... @@) to one or more workspace files. Creates checkpoints automatically for /undo and runs post-edit diagnostics.", "parameters": {"type": "object", "properties": {"patch": {"type": "string", "description": "Unified diff text"}}, "required": ["patch"]}}},
     {"type": "function", "function": {"name": "search_text", "description": "Search recursively for text inside workspace files.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "repo_map", "description": "Generate a compact AST/symbol map of the workspace (classes, functions, methods, exports, signatures, line numbers) for fast navigation without blind grepping.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "Optional subfolder relative to workspace"}, "query": {"type": "string", "description": "Optional symbol or filename substring filter"}, "max_chars": {"type": "integer", "description": "Max output size (default 4000)"}}, "required": []}}},
+    {"type": "function", "function": {"name": "find_references", "description": "Find cross-file definitions [DEF] and callers/references [REF] for an exact symbol name across the workspace (LSP-style word-boundary lookup).", "parameters": {"type": "object", "properties": {"symbol": {"type": "string", "description": "Exact function, class, method, or variable name"}, "path": {"type": "string", "description": "Optional subfolder relative to workspace"}}, "required": ["symbol"]}}},
     {"type": "function", "function": {"name": "find_files", "description": "Recursively find files by name substring or glob pattern.", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "move_file", "description": "Move or rename a file or directory.", "parameters": {"type": "object", "properties": {"src": {"type": "string"}, "dst": {"type": "string"}}, "required": ["src", "dst"]}}},
     {"type": "function", "function": {"name": "delete_file", "description": "Delete a single file inside the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
@@ -664,6 +666,37 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "describe_mcp_tool",
+            "description": "Fetch the full JSON parameter schema and description of a lazy-loaded MCP tool right before calling it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "Connected MCP server name"},
+                    "tool": {"type": "string", "description": "Tool name on that server"},
+                },
+                "required": ["server", "tool"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "call_mcp_tool",
+            "description": "Call a lazy-loaded MCP tool on a connected server (saves thousands of context tokens vs eager schema loading).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string", "description": "Connected MCP server name"},
+                    "tool": {"type": "string", "description": "Tool name on that server"},
+                    "arguments": {"type": "object", "description": "Tool arguments matching its schema"},
+                },
+                "required": ["server", "tool", "arguments"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "manage_mcp",
             "description": (
                 "Dynamically list, enable (connect), or disable (disconnect) MCP servers on demand to save context tokens. "
@@ -718,13 +751,13 @@ TOOLS = [
     },
 ]
 
-CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp")]
+CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp", "describe_mcp_tool", "call_mcp_tool")]
 
-PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "manage_mcp", "delegate_task"}
+PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "manage_mcp", "describe_mcp_tool", "call_mcp_tool", "delegate_task"}
 PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
 
 MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url"}
-PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url"}
+PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url"}
 
 
 def _tools_for_mode(mode):
@@ -1867,16 +1900,24 @@ def build_auto_skills_block(query_text, explicit_skill=None):
     cfg = load_config()
     if cfg.get("auto_skills") is False:
         return ""
-    matched = match_skills(query_text, limit=2)
+    q_low = (query_text or "").lower()
+    # Strict prompt-noise gate: only auto-inject at most 1 skill when it's a genuinely high-signal match
+    # (never dump 6k+ chars of generic coding boilerplate into every turn).
+    matched = match_skills(query_text, limit=1)
     if not matched:
         return ""
-    parts = []
-    for info in matched:
-        sid = info.get("id") if isinstance(info, dict) else str(info)
-        body = get_skill_body(sid, 3200)
-        if body:
-            parts.append(f"\n\n[Auto-Triggered Skill: {sid}]\n{body}")
-    return "".join(parts)
+    info = matched[0]
+    sid = info.get("id") if isinstance(info, dict) else str(info)
+    idx = load_skills_index()
+    q_toks = {w for w in re.findall(r"[a-z0-9]{3,}", q_low) if w not in _STOP_WORDS}
+    overlap = len(q_toks & idx.get(sid, {}).get("tokens", set()))
+    exact_hit = sid.lower() in q_low
+    if not exact_hit and overlap < 2:
+        return ""
+    body = get_skill_body(sid, 1600)
+    if not body:
+        return ""
+    return f"\n\n[Auto-Triggered Skill: {sid}]\n{body}"
 
 
 def ensure_mcp_config():
@@ -2157,6 +2198,41 @@ class MCPManager:
         with self._lock:
             return name in self._tool_map
 
+    def get_lazy_index(self):
+        """Return compact {server_name: [tool_name, ...]} with zero JSON schemas (Antigravity-style lazy MCP)."""
+        self.ensure_loaded()
+        out = {}
+        with self._lock:
+            for sname, cli in self._clients.items():
+                if cli and cli.connected and cli.tools:
+                    out[sname] = [t.get("name", "") for t in cli.tools if t.get("name")]
+        return out
+
+    def describe_tool(self, server, tool):
+        self.ensure_loaded()
+        with self._lock:
+            cli = self._clients.get(server)
+            if not cli or not cli.connected:
+                return f"ERROR: MCP server '{server}' is not connected. Call manage_mcp(action='enable', name='{server}') first."
+            for t in cli.tools:
+                if t.get("name") == tool:
+                    return json.dumps({
+                        "server": server,
+                        "name": t.get("name"),
+                        "description": t.get("description") or "",
+                        "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}},
+                    }, indent=2)
+        avail = [t.get("name", "") for t in cli.tools if t.get("name")]
+        return f"ERROR: tool '{tool}' not found on '{server}'. Available: {', '.join(avail[:30])}"
+
+    def call_server_tool(self, server, tool, args):
+        self.ensure_loaded()
+        with self._lock:
+            cli = self._clients.get(server)
+        if not cli or not cli.connected:
+            return f"ERROR: MCP server '{server}' is not connected. Call manage_mcp(action='enable', name='{server}') first."
+        return cli.call_tool(tool, args if isinstance(args, dict) else {})
+
     def call_tool(self, name, args):
         self.ensure_loaded()
         with self._lock:
@@ -2305,31 +2381,241 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
         return {"ok": False, "exit_code": 1, "output": f"{type(e).__name__}: {e}", "shell": chosen}
 
 
-def _run_file_diagnostics(filepath):
-    """Lightweight LSP-style diagnostics run automatically after every write_file / edit_file.
-    Uses ruff/pyright/eslint/tsc when installed on the machine, with zero-dependency built-in fallbacks.
+_REPO_MAP_CACHE = {}
+_REPO_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".next", ".pytest_cache", "installer"}
+_SYM_PATTERNS = {
+    ".js": [
+        re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)"),
+        re.compile(r"^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z_]\w*)"),
+        re.compile(r"^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>"),
+    ],
+    ".go": [
+        re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(([^)]*)\)"),
+        re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(?:struct|interface)\b"),
+    ],
+    ".rs": [
+        re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)"),
+        re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_]\w*)"),
+        re.compile(r"^\s*impl(?:<[^>]*>)?\s+([A-Za-z_]\w*)"),
+    ],
+    ".java": [
+        re.compile(r"^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:class|interface|enum|record)\s+([A-Za-z_]\w*)"),
+    ],
+    ".c": [
+        re.compile(r"^(?:static\s+)?(?:inline\s+)?[A-Za-z_][\w\s\*]{1,40}\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{"),
+    ],
+}
+_SYM_PATTERNS[".mjs"] = _SYM_PATTERNS[".js"]
+_SYM_PATTERNS[".cjs"] = _SYM_PATTERNS[".js"]
+_SYM_PATTERNS[".jsx"] = _SYM_PATTERNS[".js"]
+_SYM_PATTERNS[".ts"] = _SYM_PATTERNS[".js"] + [
+    re.compile(r"^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_]\w*)"),
+]
+_SYM_PATTERNS[".tsx"] = _SYM_PATTERNS[".ts"]
+_SYM_PATTERNS[".cpp"] = _SYM_PATTERNS[".c"]
+_SYM_PATTERNS[".h"] = _SYM_PATTERNS[".c"]
+_SYM_PATTERNS[".hpp"] = _SYM_PATTERNS[".c"]
+
+
+def _extract_symbols_from_file(fp):
+    """Extract (line_no, kind, signature) symbols using Python AST for .py and regex for other languages."""
+    import ast
+    ext = os.path.splitext(fp)[1].lower()
+    syms = []
+    try:
+        if os.path.getsize(fp) > 512 * 1024:
+            return []
+        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            src = f.read()
+    except Exception:
+        return []
+    if ext == ".py":
+        try:
+            tree = ast.parse(src, filename=fp)
+        except SyntaxError:
+            return []
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                methods = [n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))][:8]
+                m_str = f"({', '.join(methods)})" if methods else ""
+                syms.append((node.lineno, "class", f"{node.name}{m_str}"))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = [a.arg for a in node.args.args[:5]]
+                syms.append((node.lineno, "def", f"{node.name}({', '.join(args)})"))
+        return syms
+    pats = _SYM_PATTERNS.get(ext)
+    if not pats:
+        return []
+    for idx, line in enumerate(src.splitlines(), 1):
+        for pat in pats:
+            m = pat.match(line)
+            if m:
+                name = m.group(1)
+                if name in {"if", "for", "while", "switch", "return", "catch"}:
+                    continue
+                extra = f"({m.group(2).strip()[:40]})" if m.lastindex and m.lastindex >= 2 and m.group(2) else ""
+                syms.append((idx, "sym", f"{name}{extra}"))
+                break
+        if len(syms) >= 80:
+            break
+    return syms
+
+
+def build_repo_map(workdir, max_chars=2400, subpath="", query=""):
+    """Build a compact AST/symbol map of the workspace, cached by directory/file mtimes."""
+    root = resolve_path(subpath or ".", workdir)
+    if not os.path.isdir(root):
+        return f"(repo_map: not a directory: {root})"
+    q_low = (query or "").strip().lower()
+    cache_key = (os.path.abspath(root), max_chars, q_low)
+    now = time.time()
+    cached = _REPO_MAP_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < 15.0:
+        return cached[1]
+    entries = []
+    exts = set(_SYM_PATTERNS.keys()) | {".py"}
+    file_count = 0
+    for r, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _REPO_SKIP_DIRS)
+        for fn in sorted(files):
+            if os.path.splitext(fn)[1].lower() not in exts:
+                continue
+            fp = os.path.join(r, fn)
+            rel = os.path.relpath(fp, root).replace("\\", "/")
+            file_count += 1
+            if file_count > 300:
+                break
+            syms = _extract_symbols_from_file(fp)
+            if q_low:
+                if q_low not in rel.lower():
+                    syms = [s for s in syms if q_low in s[2].lower()]
+                if not syms and q_low not in rel.lower():
+                    continue
+            if not syms:
+                continue
+            top = syms[:18]
+            sym_txt = ", ".join(f"{s[2]}:{s[0]}" for s in top)
+            more = f" (+{len(syms) - len(top)})" if len(syms) > len(top) else ""
+            entries.append((len(syms), f"{rel}: {sym_txt}{more}"))
+        if file_count > 300:
+            break
+    # Prioritize denser core source files first when budget is tight
+    if not q_low:
+        entries.sort(key=lambda x: (-x[0], x[1]))
+    lines = []
+    used = 0
+    for _n, ln in entries:
+        if used + len(ln) + 1 > max_chars:
+            lines.append("...[repo_map truncated — pass path/query to narrow]")
+            break
+        lines.append(ln)
+        used += len(ln) + 1
+    out = "\n".join(lines) or "(no indexed symbols found)"
+    _REPO_MAP_CACHE[cache_key] = (now, out)
+    return out
+
+
+_DEF_LINE_RE = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:pub\s+)?(?:def|class|function|interface|type|enum|struct|trait|fn|func|const)\s+")
+
+
+def find_references_in_workspace(symbol, workdir, path=".", max_hits=60):
+    """Cross-file word-boundary lookup classifying [DEF] vs [REF] lines."""
+    sym = (symbol or "").strip()
+    if not sym or not re.match(r"^[A-Za-z_]\w*$", sym):
+        return f"ERROR: invalid symbol name: {sym!r}"
+    root = resolve_path(path or ".", workdir)
+    if not os.path.isdir(root):
+        return f"ERROR: not a directory: {root}"
+    wb = re.compile(rf"\b{re.escape(sym)}\b")
+    def_re = re.compile(rf"(?:^|\b)(?:def|class|function|interface|type|enum|struct|trait|fn|func)\s+{re.escape(sym)}\b|^\s*(?:export\s+)?(?:const|let|var)\s+{re.escape(sym)}\s*=")
+    defs, refs = [], []
+    exts = set(_SYM_PATTERNS.keys()) | {".py", ".html", ".json", ".md"}
+    for r, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _REPO_SKIP_DIRS)
+        for fn in sorted(files):
+            if os.path.splitext(fn)[1].lower() not in exts:
+                continue
+            fp = os.path.join(r, fn)
+            try:
+                if os.path.getsize(fp) > 1024 * 1024:
+                    continue
+                rel = os.path.relpath(fp, root).replace("\\", "/")
+                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                    for idx, line in enumerate(f, 1):
+                        if not wb.search(line):
+                            continue
+                        entry = f"{rel}:{idx}: {line.strip()[:140]}"
+                        if def_re.search(line):
+                            defs.append(f"[DEF] {entry}")
+                        else:
+                            refs.append(f"[REF] {entry}")
+                        if len(defs) + len(refs) >= max_hits * 2:
+                            break
+            except Exception:
+                continue
+    combined = defs + refs
+    if not combined:
+        return f"No definitions or references found for `{sym}`."
+    capped = combined[:max_hits]
+    suffix = f"\n...[capped at {max_hits}; total {len(combined)}+ matches]" if len(combined) > max_hits else ""
+    return f"Symbol `{sym}` — {len(defs)} definition(s), {len(refs)} reference(s):\n" + "\n".join(capped) + suffix
+
+
+def _find_nearest_file(start_dir, filenames):
+    cur = os.path.abspath(start_dir)
+    for _ in range(6):
+        for fn in filenames:
+            cand = os.path.join(cur, fn)
+            if os.path.isfile(cand):
+                return cur, cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None, None
+
+
+def _run_file_diagnostics(filepath, workdir=None):
+    """Cross-file LSP-style diagnostics run automatically after every write_file / edit_file.
+    Combines fast single-file syntax checks with project-level type/check tools when present
+    (ruff/mypy, tsc -p tsconfig.json, cargo check, go vet) using bounded timeouts and no installs.
     """
     import py_compile, tempfile
     ext = os.path.splitext(filepath)[1].lower()
+    file_dir = os.path.dirname(os.path.abspath(filepath))
+    proj_root = os.path.abspath(workdir) if workdir and os.path.isdir(workdir) else file_dir
     issues = []
+    checks_run = []
     try:
         if ext == ".py":
+            checks_run.append("py_compile")
             try:
                 py_compile.compile(filepath, doraise=True)
             except py_compile.PyCompileError as e:
                 issues.append(f"SyntaxError: {e.msg}")
             if not issues and shutil.which("ruff"):
+                checks_run.append("ruff")
                 r = subprocess.run(["ruff", "check", "--quiet", filepath], capture_output=True, text=True, timeout=8)
                 if r.returncode != 0 and (r.stdout or r.stderr).strip():
                     issues.append((r.stdout or r.stderr).strip()[:600])
+            if not issues and shutil.which("mypy"):
+                mp_dir, _ = _find_nearest_file(file_dir, ("mypy.ini", "pyproject.toml", "setup.cfg"))
+                if mp_dir:
+                    checks_run.append("mypy")
+                    r = subprocess.run(["mypy", "--no-error-summary", "--follow-imports=silent", filepath], cwd=mp_dir, capture_output=True, text=True, timeout=12)
+                    if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                        issues.append((r.stdout or r.stderr).strip()[:700])
         elif ext == ".json":
+            checks_run.append("json")
             with open(filepath, "r", encoding="utf-8", errors="replace") as f:
                 json.loads(f.read())
         elif ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
+            checks_run.append("node")
             r = subprocess.run(["node", "--check", filepath], capture_output=True, text=True, timeout=8)
             if r.returncode != 0:
                 issues.append((r.stderr or r.stdout).strip()[:600])
         elif ext == ".html" and shutil.which("node"):
+            checks_run.append("html-js")
             with open(filepath, "r", encoding="utf-8", errors="replace") as f:
                 html_txt = f.read()
             for i, m in enumerate(re.finditer(r"<script[^>]*>([\s\S]*?)</script>", html_txt, re.I)):
@@ -2348,16 +2634,41 @@ def _run_file_diagnostics(filepath):
                         os.unlink(tf.name)
                     except OSError:
                         pass
-        elif ext in (".ts", ".tsx") and shutil.which("tsc"):
-            r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", filepath], capture_output=True, text=True, timeout=12)
-            if r.returncode != 0 and (r.stdout or r.stderr).strip():
-                issues.append((r.stdout or r.stderr).strip()[:600])
+        elif ext in (".ts", ".tsx"):
+            ts_dir, ts_cfg = _find_nearest_file(file_dir, ("tsconfig.json",))
+            if ts_cfg and shutil.which("tsc"):
+                checks_run.append("tsc-project")
+                r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", "-p", ts_cfg], cwd=ts_dir, capture_output=True, text=True, timeout=15)
+                if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                    issues.append((r.stdout or r.stderr).strip()[:800])
+            elif shutil.which("tsc"):
+                checks_run.append("tsc")
+                r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", filepath], capture_output=True, text=True, timeout=12)
+                if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                    issues.append((r.stdout or r.stderr).strip()[:600])
+        elif ext == ".rs" and shutil.which("cargo"):
+            rs_dir, _ = _find_nearest_file(file_dir, ("Cargo.toml",))
+            if rs_dir:
+                checks_run.append("cargo-check")
+                r = subprocess.run(["cargo", "check", "--message-format=short", "--quiet"], cwd=rs_dir, capture_output=True, text=True, timeout=20)
+                if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                    issues.append((r.stdout or r.stderr).strip()[:800])
+        elif ext == ".go" and shutil.which("go"):
+            go_dir, _ = _find_nearest_file(file_dir, ("go.mod",))
+            if go_dir:
+                checks_run.append("go-vet")
+                r = subprocess.run(["go", "vet", "./..."], cwd=go_dir, capture_output=True, text=True, timeout=15)
+                if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                    issues.append((r.stdout or r.stderr).strip()[:800])
     except Exception as e:
         issues.append(f"diag check skipped: {e}")
+    # Invalidate repo map cache on edits so next repo_map reflects updated symbols
+    _REPO_MAP_CACHE.clear()
+    tag = f" ({', '.join(checks_run)})" if checks_run else ""
     if issues:
-        return "\n[Diagnostics FAILED — fix before continuing]\n" + "\n".join(issues)
-    if ext in (".py", ".json", ".js", ".mjs", ".cjs", ".html", ".ts", ".tsx"):
-        return "\n[Diagnostics: ✓ clean]"
+        return f"\n[Diagnostics FAILED{tag} — fix before continuing]\n" + "\n".join(issues)
+    if checks_run:
+        return f"\n[Diagnostics: ✓ clean{tag}]"
     return ""
 
 
@@ -2574,6 +2885,17 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
                         continue
             return "\n".join(hits) or "No matches found.", {}
 
+        if name == "repo_map":
+            return build_repo_map(
+                workdir,
+                max_chars=max(500, min(12000, int(args.get("max_chars") or 4000))),
+                subpath=args.get("path") or "",
+                query=args.get("query") or "",
+            ), {}
+
+        if name == "find_references":
+            return find_references_in_workspace(args.get("symbol", ""), workdir, path=args.get("path") or "."), {}
+
         if name == "find_files":
             pat = (args.get("pattern") or "*").lower()
             root_dir = resolve_path(args.get("path") or ".", workdir)
@@ -2738,6 +3060,16 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
                     return f"OK: enabled MCP '{sname}' ({rec.get('tools', 0)} tools). Available on next step: {', '.join(new_tools[:12]) or '(capped by max_tools)'}", {}
                 return f"OK: disabled MCP '{sname}'. Freed prompt tokens (active: {len(st['active_tools'])}/{st['max_tools']}).", {}
             return f"ERROR: unknown manage_mcp action '{act}'", {}
+
+        if name == "describe_mcp_tool":
+            return MCP_MANAGER.describe_tool(str(args.get("server") or "").strip(), str(args.get("tool") or "").strip()), {}
+
+        if name == "call_mcp_tool":
+            return MCP_MANAGER.call_server_tool(
+                str(args.get("server") or "").strip(),
+                str(args.get("tool") or "").strip(),
+                args.get("arguments") or {},
+            ), {}
 
         if name.startswith("mcp__") and MCP_MANAGER.has_tool(name):
             return MCP_MANAGER.call_tool(name, args), {}
@@ -2932,44 +3264,48 @@ def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event):
         if not tcs:
             return (c or "(empty sub-agent response)").strip()[:4000]
         a_sub = {"role": "assistant", "content": c or "", "tool_calls": tcs}
+        if r:
+            a_sub["reasoning_content"] = str(r)
         msgs.append(a_sub)
         for tc in tcs:
             if cancel_event.is_set():
                 return "Sub-agent cancelled."
             fn = tc["function"]["name"]
-            try:
-                fargs = json.loads(tc["function"].get("arguments") or "{}")
-            except Exception:
-                fargs = {}
+            fargs, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
+            if parse_err:
+                msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": parse_err})
+                continue
             res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid)
             res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
             msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
     return "Sub-agent reached step cap (6) without a final summary. Ask a narrower follow-up task."
 
 
-def build_mcp_awareness_block():
-    """Ultra-compact (~35-token) live MCP + Linux status so the agent can self-enable/disable MCP servers on demand."""
+def build_mcp_awareness_block(query_text=""):
+    """Ultra-compact lazy MCP + Linux status (lists connected tool NAMES only — zero JSON schemas in prompt!)."""
     try:
         st = MCP_MANAGER.status()
         srvs = st.get("servers") or []
-        if not srvs:
-            return ""
-        tags = [f"{s['name']}:{'ON' if s['connected'] else 'OFF'}" for s in srvs]
+        lazy_idx = MCP_MANAGER.get_lazy_index()
+        wants_mcp = bool(re.search(r"\b(mcp|devtools|semgrep|sqlite|playwright|filesystem)\b", str(query_text or ""), re.I))
+        parts = []
+        if lazy_idx:
+            lines = [f"  - {sn}: {', '.join(tnames[:30])}" + (f" (+{len(tnames)-30})" if len(tnames) > 30 else "") for sn, tnames in lazy_idx.items()]
+            parts.append(
+                "\n\n[Lazy MCP Tools — schemas loaded on demand]\n"
+                + "\n".join(lines)
+                + "\nUse describe_mcp_tool(server, tool) to read a schema, then call_mcp_tool(server, tool, arguments) to invoke it. "
+                "Use manage_mcp(action='disable'|'list', name=...) to manage connections."
+            )
+        elif wants_mcp and srvs:
+            tags = [f"{s['name']}:OFF" for s in srvs]
+            parts.append(f"\n\n[Available MCP Servers (all OFF)]: {', '.join(tags)}. Use manage_mcp(action='enable', name=...) on demand.")
         lx = detect_linux_env()
         if os.name != "nt":
-            lx_line = "\nLinux Shell: AVAILABLE (native bash) via run_linux_command."
+            parts.append("\nLinux Shell: native bash (run_linux_command).")
         elif lx.get("available"):
-            lx_line = f"\nLinux Shell: AVAILABLE (local WSL: {lx.get('default')}) via run_linux_command."
-        else:
-            lx_line = "\nLinux Shell: local WSL not detected (run_command falls back to PowerShell)."
-        return (
-            "\n\n[Dynamic MCP Control — co-managed with user]\n"
-            f"Servers: {', '.join(tags)} (active tools: {len(st['active_tools'])}/{st['max_tools']}).\n"
-            "Use manage_mcp(action='enable'|'disable'|'list', name=...) to connect ONLY the server a task needs "
-            "(its mcp__* tools appear immediately on the next step) and disable unused ones to keep context sharp. "
-            "Respect explicit user instructions to keep a server ON or OFF."
-            + lx_line
-        )
+            parts.append(f"\nLinux Shell: WSL {lx.get('default')} (run_linux_command).")
+        return "".join(parts)
     except Exception:
         return ""
 
@@ -3057,13 +3393,17 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         else:
             sys_text += f"\n\nActive workspace directory: {workdir}\nOS: {os.name} ({sys.platform}). Use bash syntax for run_command / run_linux_command."
         sys_text += load_project_memory(workdir)
+        # Compact AST/symbol repo map (strictly capped) so the agent navigates cross-file without blind grepping
+        rm = build_repo_map(workdir, max_chars=1600)
+        if rm and not rm.startswith("("):
+            sys_text += "\n\n[Repo Map — key symbols]\n" + rm
     else:
         sys_text += "\n\nYou are in Chat mode with live web access (web_search, fetch_url), visible browser (browser_action), persistent memory (remember), and scheduled tasks (create_schedule)."
-    sys_text += load_user_memory()
-    sys_text += build_mcp_awareness_block()
-    # Auto-match & inject relevant SKILL.md based on the latest user message (zero manual setup!)
     msgs = session.get("messages", [])
     latest_user = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user" and not m.get("hidden_obs")), "")
+    sys_text += load_user_memory()
+    sys_text += build_mcp_awareness_block(latest_user)
+    # Auto-match & inject relevant SKILL.md only on high-signal hits (zero noisy boilerplate)
     explicit_skill = session.pop("_next_skill", None) if isinstance(session, dict) else None
     skill_block = build_auto_skills_block(latest_user, explicit_skill or session.get("active_skill"))
     if skill_block:
@@ -3676,7 +4016,9 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         cfg["temperature"] = max(float(cfg.get("temperature", 0.6)), 0.35)
     cancel = threading.Event()
     base_tools = _tools_for_mode(mode)
-    active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
+    # Default: lazy MCP (zero full MCP tool schemas in prompt; use describe_mcp_tool + call_mcp_tool).
+    # Set "mcp_eager_tools": true in config.json to opt back into eager injection.
+    active_tools = list(base_tools) + (MCP_MANAGER.get_openai_tools() if cfg.get("mcp_eager_tools") else [])
     if mode == "chat":
         max_steps = 4
     elif mode == "plan":
@@ -3823,9 +4165,9 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                             })
                             save_session(session)
                     try:
-                        # Refresh dynamic MCP tools every step so manage_mcp(enable/disable) takes effect immediately!
+                        # Default lazy MCP keeps context lean; set mcp_eager_tools=true in config.json for legacy eager mode
                         base_tools = _tools_for_mode(mode)
-                        active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
+                        active_tools = list(base_tools) + (MCP_MANAGER.get_openai_tools() if cfg.get("mcp_eager_tools") else [])
                         content, reasoning, tool_calls, tps = stream_llm_turn(cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn)
                         last_ctx_err = None
                         break

@@ -1079,6 +1079,51 @@
     white-space: nowrap;
     color: var(--dim);
   }
+  /* Upgraded sleek Add Context / Commands menu */
+  .plus-menu {
+    width: 310px !important;
+    padding: 8px !important;
+    border-radius: 16px !important;
+    background: #222428 !important;
+    border: 1px solid rgba(255,255,255,0.09) !important;
+    box-shadow: 0 20px 52px rgba(0,0,0,0.58) !important;
+    gap: 2px !important;
+  }
+  html[data-theme="light"] .plus-menu {
+    background: #ffffff !important;
+    border-color: rgba(0,0,0,0.1) !important;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.16) !important;
+  }
+  .pm-sec {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--dim);
+    padding: 6px 10px 3px;
+    letter-spacing: 0.03em;
+  }
+  .pm-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 7.5px 10px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+  .pm-row:hover { background: rgba(255,255,255,0.07); }
+  html[data-theme="light"] .pm-row:hover { background: rgba(0,0,0,0.055); }
+  .pm-row .ic { width: 14.5px; height: 14.5px; color: var(--muted); flex-shrink: 0; }
+  .pm-row .pm-lbl { flex: 1; min-width: 0; font-weight: 450; }
+  .pm-row small { font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .pm-row .pm-setup { font-size: 11.5px; color: #60a5fa; font-weight: 500; }
+  .pm-sep { height: 1px; background: rgba(255,255,255,0.07); margin: 5px 6px; }
+  html[data-theme="light"] .pm-sep { background: rgba(0,0,0,0.08); }
   .tel-item .ic {
     width: 12.5px;
     height: 12.5px;
@@ -1531,9 +1576,49 @@
       </div>
       <div class="slash-menu" id="atMenu"></div>
       <div class="plus-menu" id="plusMenu">
-        <button class="menu-item" id="pmFiles"><span>Photo / PDF / File</span></button>
-        <button class="menu-item" id="pmFolder"><span>Project Folder</span></button>
-        <button class="menu-item" id="pmVoice"><span>Voice Note</span></button>
+        <div class="pm-sec">Add Context</div>
+        <button type="button" class="pm-row" id="pmFiles">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+          <span class="pm-lbl">Files</span><small>Photo, PDF, code</small>
+        </button>
+        <button type="button" class="pm-row" id="pmFolder">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+          <span class="pm-lbl">Folder</span><small>Attach workspace</small>
+        </button>
+        <button type="button" class="pm-row" id="pmVoice">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+          <span class="pm-lbl">Voice</span><small>Record audio</small>
+        </button>
+        <button type="button" class="pm-row" id="pmMention">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 006 0v-1a10 10 0 10-3.92 7.94"/></svg>
+          <span class="pm-lbl">Mentions</span><small>@file or @git</small>
+        </button>
+        <button type="button" class="pm-row" id="pmBrowser">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
+          <span class="pm-lbl">Browser</span><small>Live split view</small>
+        </button>
+        <button type="button" class="pm-row" id="pmGoal">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
+          <span class="pm-lbl">Goal</span><small>Extended run</small>
+        </button>
+        <div class="pm-sep"></div>
+        <div class="pm-sec">Commands</div>
+        <button type="button" class="pm-row" id="pmCompact">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+          <span class="pm-lbl">Compact</span><small>Compress history</small>
+        </button>
+        <button type="button" class="pm-row" id="pmModel">
+          <svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+          <span class="pm-lbl">Model</span><small>Switch provider</small>
+        </button>
+        <button type="button" class="pm-row" id="pmMcp">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2v6M12 16v6M4.93 4.93l4.24 4.24M14.83 14.83l4.24 4.24M2 12h6M16 12h6M4.93 19.07l4.24-4.24M14.83 9.17l4.24-4.24"/></svg>
+          <span class="pm-lbl">MCP Servers</span><span class="pm-setup" id="pmMcpStatus">Set up</span>
+        </button>
+        <button type="button" class="pm-row" id="pmExport">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+          <span class="pm-lbl">Export</span><small>Save .md log</small>
+        </button>
       </div>
       <div class="composer-card">
         <div class="att-strip" id="attStrip"></div>
@@ -3584,11 +3669,30 @@
   if ($("stopBtn")) $("stopBtn").onclick = async () => { if (activeId) await fetch(`/api/jobs/${activeId}/stop`, { method: "POST" }); };
   $("micBtn").onclick = toggleMic;
   $("searchInput").oninput = (e) => loadSessions(e.target.value);
-  $("plusBtn").onclick = (e) => { e.stopPropagation(); $("plusMenu").classList.toggle("open"); };
+  $("plusBtn").onclick = (e) => {
+    e.stopPropagation();
+    const opening = !$("plusMenu").classList.contains("open");
+    if (typeof closeTelPopovers === "function") closeTelPopovers();
+    if (typeof closePersonaPopover === "function") closePersonaPopover();
+    $("plusMenu").classList.toggle("open", opening);
+    if (opening && $("pmMcpStatus")) {
+      api("/api/mcp").then(r => {
+        const on = (r.servers || []).filter(s => s.connected).length;
+        $("pmMcpStatus").textContent = on ? `${on} active` : "Set up";
+      }).catch(() => {});
+    }
+  };
   document.addEventListener("click", () => $("plusMenu").classList.remove("open"));
-  $("pmFiles").onclick = () => $("fileInput").click();
-  $("pmVoice").onclick = toggleMic;
-  $("pmFolder").onclick = async () => { const r = await api("/api/attach_folder", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }); if (!r.cancelled) { $("workdirInput").value = r.path; pendingAtts.push(r); renderAttStrip(); } };
+  $("pmFiles").onclick = () => { $("plusMenu").classList.remove("open"); $("fileInput").click(); };
+  $("pmVoice").onclick = () => { $("plusMenu").classList.remove("open"); toggleMic(); };
+  $("pmFolder").onclick = async () => { $("plusMenu").classList.remove("open"); const r = await api("/api/attach_folder", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" }); if (!r.cancelled) { $("workdirInput").value = r.path; pendingAtts.push(r); renderAttStrip(); } };
+  if ($("pmMention")) $("pmMention").onclick = () => { $("plusMenu").classList.remove("open"); const inp = $("input"); inp.value = (inp.value && !inp.value.endsWith(" ") ? inp.value + " @" : inp.value + "@"); inp.focus(); inp.dispatchEvent(new Event("input")); };
+  if ($("pmBrowser")) $("pmBrowser").onclick = () => { $("plusMenu").classList.remove("open"); $("bpanel").classList.add("open"); syncResizers(); };
+  if ($("pmGoal")) $("pmGoal").onclick = () => { $("plusMenu").classList.remove("open"); const inp = $("input"); inp.value = "/goal " + inp.value.replace(/^\/goal\s*/, ""); inp.focus(); };
+  if ($("pmCompact")) $("pmCompact").onclick = () => { $("plusMenu").classList.remove("open"); $("input").value = "/compact"; send(); };
+  if ($("pmModel")) $("pmModel").onclick = () => { $("plusMenu").classList.remove("open"); openModelSwitcher(false); };
+  if ($("pmMcp")) $("pmMcp").onclick = () => { $("plusMenu").classList.remove("open"); openMcpModal(); };
+  if ($("pmExport")) $("pmExport").onclick = () => { $("plusMenu").classList.remove("open"); $("input").value = "/export"; send(); };
   $("fileInput").onchange = async (e) => { for (const f of e.target.files) await uploadFile(f); e.target.value = ""; };
   $("browseWorkdirBtn").onclick = async () => { const r = await api("/api/pick_folder", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ initial_dir: $("workdirInput").value.trim(), set_default: true }) }); if (!r.cancelled && r.path) { $("workdirInput").value = r.path; cfg.default_workdir = r.path; if (r.recent_workdirs) cfg.recent_workdirs = r.recent_workdirs; if ($("rpanel").classList.contains("open")) refreshFiles(); renderMessages(true); } };
   $("toggleFilesBtn").onclick = () => { if ($("rpanel").classList.toggle("open")) refreshFiles(); syncResizers(); };
