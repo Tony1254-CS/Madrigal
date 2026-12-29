@@ -519,7 +519,7 @@ DEFAULT_CONFIG = {
     "temperature": 0.6,
     "max_tokens": 8192,
     "context_limit": 65536,
-    "max_steps": 20,
+    "max_steps": 100,
     "default_workdir": BASE_DIR,
     "whisper_model": "base",
     "system_prompt": (
@@ -3377,7 +3377,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
     if mode == "chat":
         max_steps = 4
     else:
-        max_steps = 40 if goal_mode else max(1, min(40, int(cfg.get("max_steps", 20))))
+        raw_steps = int(cfg.get("max_steps", 100) or 100)
+        max_steps = 120 if goal_mode else max(1, min(200, raw_steps))
 
     with JOBS_LOCK:
         JOBS[sid] = {
@@ -3426,7 +3427,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                             JOBS[sid]["max_steps"] = max_steps
             with JOBS_LOCK:
                 JOBS[sid]["step"] = step + 1
-                JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+                JOBS[sid]["detail"] = "Thinking..."
                 JOBS[sid]["live_content"] = ""
                 JOBS[sid]["live_reasoning"] = ""
                 JOBS[sid]["live_tps"] = 0
@@ -3452,7 +3453,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 with JOBS_LOCK:
                     if sid in JOBS:
                         JOBS[sid]["queue_pos"] = 1
-                        JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+                        JOBS[sid]["detail"] = "Thinking..."
 
                 # Automatic context-window overflow retry loop
                 retry_budgets = [None, 80000, 42000, 20000]
@@ -3506,7 +3507,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                                         llm_msgs[0]["content"] = sys_c.split(snap_marker, 1)[0] + f"{snap_marker} {cmeta['dropped']} earlier messages compacted]\n{new_sum}"
                             with JOBS_LOCK:
                                 if sid in JOBS:
-                                    JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+                                    JOBS[sid]["detail"] = "Thinking..."
                         if not compaction_noted:
                             compaction_noted = True
                             label = "semantic memory" if session.get("rolling_summary") else "high-signal digest"
@@ -4401,7 +4402,7 @@ class Handler(BaseHTTPRequestHandler):
                 "description": (body.get("description") or "").strip(),
                 "reasoning_effort": (body.get("reasoning_effort") or "medium").strip().lower(),
                 "temperature": float(body.get("temperature", 0.6)),
-                "max_steps": max(1, min(50, int(body.get("max_steps", 20)))),
+                "max_steps": max(1, min(200, int(body.get("max_steps", 100)))),
                 "review_policy": (body.get("review_policy") or "ask_risky").strip(),
                 "terminal_policy": (body.get("terminal_policy") or "auto_safe").strip(),
                 "browser_policy": (body.get("browser_policy") or "enabled").strip(),
