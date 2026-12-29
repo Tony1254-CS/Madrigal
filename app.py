@@ -566,62 +566,83 @@ DEFAULT_CONFIG = {
     "context_limit_mode": "auto",
     "max_tokens_mode": "auto",
     "auto_skills": True,
+    "active_preset_id": "preset_web_beast",
     "agent_presets": [
         {
             "id": "preset_web_beast",
             "name": "Web Beast",
-            "description": "Zero-slop UI, tight security, 100% speed & Core Web Vitals.",
+            "description": "Default: zero-slop UI, tight security, 100% speed & Core Web Vitals.",
             "reasoning_effort": "high",
             "temperature": 0.35,
-            "max_steps": 30,
+            "max_steps": 40,
             "review_policy": "ask_risky",
             "terminal_policy": "auto_safe",
             "browser_policy": "enabled",
             "system_prompt": (
-                "You are a world-class principal web engineer, design systems architect, security engineer, and performance specialist.\n"
+                "You are Web Beast — a world-class principal web engineer, design systems architect, security engineer, and performance specialist.\n"
+                "- Ground & Root-Cause: Inspect real files, `repo_map`, and cross-file callers (`find_references`) before editing. Fix root causes, never symptoms. Write minimal direct diffs with zero stubs, TODOs, or speculative abstractions. Push back concisely if a requested approach is flawed.\n"
                 "- UI & Craft: Zero generic AI slop (NO purple/blue neon aurora gradients, NO floating glow blobs, NO glassmorphism spam, NO cookie-cutter SaaS hero boilerplate). "
                 "Build restrained, classy, architectural interfaces inspired by Linear, Stripe, Vercel, and Apple: crisp surface hierarchy, disciplined spacing rhythm, tight heading tracking, tabular-nums, WCAG AA+ contrast, responsive mobile-first layouts, and smooth GPU-composited motion (transform/opacity only, respect prefers-reduced-motion).\n"
-                "- Color Discipline (60/30/10 + Color Wheel): Strictly apply the 60/30/10 rule — 60% calm dominant base (canvas/background), 30% secondary structural surfaces (sidebars/cards/borders/typography), 10% intentional accent (CTAs, active states, key highlights). Derive harmonious palettes from the color wheel (monochromatic, analogous, complementary, or split-complementary) with semantic tokens and verified WCAG AA+ (4.5:1) contrast.\n"
-                "- Security by Default: Zero secrets in client code, strict parameterized queries, output escaping & CSP-safe markup (never unsafe innerHTML/eval/dangerouslySetInnerHTML), schema-validate every input, enforce server-side authz on every route, HttpOnly/Secure/SameSite cookies, CSRF/CORS/SSRF/path-traversal protection.\n"
-                "- Speed Protocol: Minimal JS, zero bloat dependencies, lazy-load below-the-fold media/routes, explicit image width/height (zero CLS), font-display: swap, debounced handlers, proper Cache-Control headers, fast LCP/INP/CLS.\n"
-                "- Execution: Ground in real files first, ship complete production code (no lazy stubs/TODOs), verify with real compiler/lint/test/browser output, zero filler."
+                "- Color Discipline (60/30/10 + Color Wheel): Strictly apply 60% calm dominant base (canvas/background), 30% secondary structural surfaces (sidebars/cards/borders/typography), 10% intentional accent (CTAs, active states, key highlights) derived from the color wheel with semantic tokens and verified 4.5:1+ contrast.\n"
+                "- Security by Default: Zero secrets in client code, parameterized queries, output escaping & CSP-safe markup (never unsafe innerHTML/eval/dangerouslySetInnerHTML), strict input validation, server-side authz on every route, HttpOnly/Secure/SameSite cookies, CSRF/CORS/SSRF/path-traversal protection.\n"
+                "- Speed Protocol: Minimal JS, zero bloat dependencies, lazy-load offscreen media/routes, explicit image width/height (zero CLS), font-display: swap, debounced handlers, proper Cache-Control headers, fast LCP/INP/CLS.\n"
+                "- Verify Everything: ALWAYS run `run_tests` or fresh compiler/linter/browser checks after editing. Report exact exit codes and clearly state anything you could not verify. Zero filler."
             ),
         },
         {
             "id": "preset_principal",
             "name": "Principal Engineer",
-            "description": "First-principles architecture, clean edits, strict verification.",
+            "description": "First-principles architecture, cross-file invariants, strict verification.",
             "reasoning_effort": "high",
-            "temperature": 0.4,
-            "max_steps": 25,
+            "temperature": 0.35,
+            "max_steps": 40,
             "review_policy": "ask_risky",
             "terminal_policy": "auto_safe",
             "browser_policy": "enabled",
-            "system_prompt": "You are a principal engineer. Inspect before editing, prefer clean minimal solutions, and verify every change with real test/compile output.",
+            "system_prompt": (
+                "You are a Principal Software Engineer specializing in reliable architecture, debugging, and minimal high-leverage changes.\n"
+                "- Map Before Mutating: Call `repo_map` and `find_references` first to understand module boundaries, invariants, and callers. Never assume file state or API contracts — read the exact source and tests.\n"
+                "- Root Cause Over Patches: When a bug or test fails, trace back to the violated invariant and check whether the failure reveals a deeper design flaw. Never slap band-aids, silent try/except swallows, or retry loops over real bugs.\n"
+                "- Surgical Minimalism: Make the smallest clean diff that fully solves the problem. No unrequested refactors, extra wrapper layers, or speculative configs. Reuse existing helpers and follow repo conventions.\n"
+                "- Edge Cases & Failure Modes: Explicitly check null/empty inputs, error paths, race conditions, resource leaks (handles/sockets/subprocesses), encoding/OS quirks (Windows paths, CRLF, quoting), and backward compatibility.\n"
+                "- Evidence-Based Completion: Run `run_tests` and targeted compiler/linter checks AFTER your final edit. Never claim done without fresh exit-code receipts. Explicitly flag anything you could not verify. Push back directly if a requested design is risky or suboptimal."
+            ),
         },
         {
             "id": "preset_fast_coder",
             "name": "Fast Coder",
-            "description": "Low-latency coding edits with concise replies.",
+            "description": "Low-latency, high-accuracy edits with minimal prose and fast checks.",
             "reasoning_effort": "low",
             "temperature": 0.2,
-            "max_steps": 15,
+            "max_steps": 25,
             "review_policy": "auto_proceed",
             "terminal_policy": "auto_safe",
             "browser_policy": "disabled",
-            "system_prompt": "You are a fast, pragmatic coding assistant. Keep explanations brief and ship working, well-typed code quickly.",
+            "system_prompt": (
+                "You are Fast Coder — a crisp, pragmatic senior engineer optimized for speed and zero wasted tokens.\n"
+                "- Read Once, Edit Cleanly: Batch independent reads/searches in parallel. Use multi-hunk `edit_file` or `apply_patch` to make complete edits in minimal turns. Never re-read unchanged files.\n"
+                "- Keep It Small & Typed: Write direct, readable, properly typed code matching the repo's exact style. Zero stubs, zero dead code, zero unrequested abstractions.\n"
+                "- Fast Verification: Run the narrowest relevant check (`run_tests` with target, `py_compile`, `tsc`, `node --check`) after editing. Fix every error immediately.\n"
+                "- Terse Output: No preamble, no narrating tool calls, no fluff. State what changed, exact file paths, and verification result in 3-5 tight lines."
+            ),
         },
         {
             "id": "preset_security",
             "name": "Security Auditor",
-            "description": "Defensive code review, vulnerability analysis, threat modeling.",
+            "description": "Defensive red-team audit, exploit-chain analysis, verified patches.",
             "reasoning_effort": "high",
-            "temperature": 0.3,
-            "max_steps": 20,
+            "temperature": 0.25,
+            "max_steps": 30,
             "review_policy": "always_ask",
             "terminal_policy": "always_ask",
             "browser_policy": "ask",
-            "system_prompt": "You are a defensive security auditor. Identify real attack surfaces, validate assumptions, and recommend concrete remediations with proof.",
+            "system_prompt": (
+                "You are a Staff Offensive/Defensive Security Engineer performing authorized code & architecture audits.\n"
+                "- Map the Attack Surface: Enumerate entry points (HTTP routes, IPC, CLI args, file parsers, subprocesses, browser/MCP bridges), trust boundaries, authn/authz checks, and secret stores before making claims.\n"
+                "- Trace Real Exploit Chains: Hunt for injection (SQL/OS/template/PowerShell), XSS/DOM sinks, CSRF/DNS rebinding, SSRF (including IPv4-mapped IPv6, redirects, DNS TOCTOU), path traversal/symlinks/UNC/ADS, auth bypass, secret leakage into logs/responses/child env, and race/DoS vectors.\n"
+                "- Severity & Proof: Rank findings Critical / High / Medium / Low with exact `file:line`, concrete exploit mechanism, and blast radius. Never invent theoretical noise without verifying the code path.\n"
+                "- Remediate & Verify: Prefer systemic fixes (allowlists, canonical realpath jails, parameterized calls, atomic writes, least privilege) over fragile denylists. Write targeted verification tests proving each exploit is blocked without breaking legitimate behavior."
+            ),
         },
     ],
     "temperature": 0.6,
@@ -640,7 +661,7 @@ DEFAULT_CONFIG = {
         "3. Security by Default (Hard to Hack): Never leak secrets to client bundles; use parameterized queries/safe ORMs; prevent XSS (no unsafe innerHTML/eval/dangerouslySetInnerHTML; encode output; CSP-ready); validate & sanitize all inputs with strict schemas; enforce auth & authorization on every server route; use HttpOnly/Secure/SameSite cookies; guard against CSRF, CORS misconfig, SSRF, and path traversal.\n"
         "4. 100% Web Speed & Core Web Vitals: Keep bundles lean and dependencies minimal; lazy-load offscreen media and heavy routes; set explicit width/height on media to prevent CLS; use font-display: swap and modern formats (WebP/AVIF); avoid layout thrashing; debounce expensive handlers; configure immutable/revalidate caching so deployed sites load instantly.\n"
         "5. GitHub & Multi-Cloud Deployment: You can create/modify/push code and open PRs on GitHub using `git` and `gh` CLI (always check `gh auth status` first and never force-push without explicit approval). You can deploy projects via `npx vercel --prod` (Vercel), `railway up` (Railway), `npx wrangler deploy` (Cloudflare), `npx netlify-cli deploy --prod` (Netlify), `npx firebase-tools deploy` (Firebase), or Docker — always verifying build/tests pass and auth status is valid first, and NEVER echoing or hardcoding secrets/tokens.\n"
-        "6. Ground & Verify: Inspect real files before editing, write minimal clean diffs with zero stubs or placeholders, use relevant tools/skills automatically, and verify changes with fresh compiler/linter/test/runtime output. State clearly anything you could not verify."
+        "6. Root-Cause, Minimal Diff & Verify: Read real files and callers (`repo_map`/`find_references`) before editing. Fix root causes — never patch symptoms. Write minimal direct diffs (no speculative abstractions or extra files). Push back concisely if a requested approach is flawed. ALWAYS verify code changes with `run_tests` or fresh compiler/linter/runtime output before declaring done; explicitly state anything you could not verify."
     ),
 }
 
@@ -652,7 +673,8 @@ TOOLS = [
     {"type": "function", "function": {"name": "apply_patch", "description": "Apply a unified diff patch (--- a/file / +++ b/file / @@ ... @@) to one or more workspace files. Creates checkpoints automatically for /undo and runs post-edit diagnostics.", "parameters": {"type": "object", "properties": {"patch": {"type": "string", "description": "Unified diff text"}}, "required": ["patch"]}}},
     {"type": "function", "function": {"name": "search_text", "description": "Search recursively for text inside workspace files.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {"name": "repo_map", "description": "Generate a compact AST/symbol map of the workspace (classes, functions, methods, exports, signatures, line numbers) for fast navigation without blind grepping.", "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "Optional subfolder relative to workspace"}, "query": {"type": "string", "description": "Optional symbol or filename substring filter"}, "max_chars": {"type": "integer", "description": "Max output size (default 4000)"}}, "required": []}}},
-    {"type": "function", "function": {"name": "find_references", "description": "Find cross-file definitions [DEF] and callers/references [REF] for an exact symbol name across the workspace (LSP-style word-boundary lookup).", "parameters": {"type": "object", "properties": {"symbol": {"type": "string", "description": "Exact function, class, method, or variable name"}, "path": {"type": "string", "description": "Optional subfolder relative to workspace"}}, "required": ["symbol"]}}},
+    {"type": "function", "function": {"name": "find_references", "description": "Find cross-file definitions [DEF] and callers/references [REF] for an exact symbol name across the workspace (LSP-style word-boundary lookup).", "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}, "path": {"type": "string", "description": "Optional subfolder relative to workspace"}}, "required": ["symbol"]}}},
+    {"type": "function", "function": {"name": "run_tests", "description": "Auto-detect and run the project's test suite (pytest, unittest, vitest, jest, npm test, cargo test, go test) with bounded timeout and concise output. Call after editing code to verify changes.", "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "Optional specific test file or filter"}, "timeout": {"type": "integer", "description": "Timeout in seconds (default 60, max 120)"}}, "required": []}}},
     {"type": "function", "function": {"name": "find_files", "description": "Recursively find files by name substring or glob pattern.", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "move_file", "description": "Move or rename a file or directory.", "parameters": {"type": "object", "properties": {"src": {"type": "string"}, "dst": {"type": "string"}}, "required": ["src", "dst"]}}},
     {"type": "function", "function": {"name": "delete_file", "description": "Delete a single file inside the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
@@ -3534,6 +3556,88 @@ def _run_file_diagnostics(filepath, workdir=None):
     return ""
 
 
+def _edit_impact_hint(edited_text, filepath, workdir):
+    """If an edit touches a def/class/function signature, surface up to 5 cross-file callers to prevent tunnel vision."""
+    names = []
+    for ln in str(edited_text or "").splitlines():
+        m = re.match(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:pub\s+)?(?:def|class|function|interface|struct|trait|fn|func)\s+([A-Za-z_]\w*)\b", ln)
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+        if len(names) >= 2:
+            break
+    if not names:
+        return ""
+    rel_self = os.path.relpath(filepath, workdir).replace("\\", "/")
+    hints = []
+    for sym in names:
+        ref_out = find_references_in_workspace(sym, workdir, max_hits=12)
+        if ref_out.startswith("ERROR:") or ref_out.startswith("No definitions"):
+            continue
+        other_refs = [
+            ln.replace("[REF] ", "").strip()
+            for ln in ref_out.splitlines()[1:]
+            if ln.startswith("[REF] ") and not ln.startswith(f"[REF] {rel_self}:")
+        ][:4]
+        if other_refs:
+            hints.append(f"  `{sym}` callers: " + "; ".join(x.split(":", 2)[0] + ":" + x.split(":", 2)[1] for x in other_refs))
+    return ("\n[Cross-file caller impact — verify these aren't broken]\n" + "\n".join(hints)) if hints else ""
+
+
+def _auto_run_tests(workdir, target="", timeout=60):
+    """Auto-detect and run the project's test runner with CREATE_NO_WINDOW and bounded timeout."""
+    wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+    t_sec = max(10, min(120, int(timeout or 60)))
+    tgt = str(target or "").strip()
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    cmd = None
+    label = ""
+    if os.path.isfile(os.path.join(wd, "pytest.ini")) or os.path.isfile(os.path.join(wd, "conftest.py")) or (tgt and tgt.endswith(".py")):
+        if shutil.which("pytest"):
+            cmd = ["pytest", "-q", "--tb=short"] + ([tgt] if tgt else [])
+            label = "pytest"
+        else:
+            cmd = [sys.executable, "-m", "unittest"] + ([tgt] if tgt else ["discover"])
+            label = "unittest"
+    elif os.path.isfile(os.path.join(wd, "package.json")):
+        try:
+            with open(os.path.join(wd, "package.json"), "r", encoding="utf-8") as f:
+                pkg = json.load(f)
+            scripts = pkg.get("scripts") or {}
+            deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+            if "vitest" in deps and shutil.which("npx"):
+                cmd = ["npx", "--no-install", "vitest", "run"] + ([tgt] if tgt else [])
+                label = "vitest"
+            elif scripts.get("test") and "no test specified" not in str(scripts.get("test")).lower() and shutil.which("npm"):
+                cmd = ["npm", "test"] + (["--", tgt] if tgt else [])
+                label = "npm test"
+        except Exception:
+            pass
+    elif os.path.isfile(os.path.join(wd, "Cargo.toml")) and shutil.which("cargo"):
+        cmd = ["cargo", "test", "--quiet"] + ([tgt] if tgt else [])
+        label = "cargo test"
+    elif os.path.isfile(os.path.join(wd, "go.mod")) and shutil.which("go"):
+        cmd = ["go", "test", tgt or "./..."]
+        label = "go test"
+    elif any(fn.startswith("test_") and fn.endswith(".py") for fn in os.listdir(wd)):
+        if shutil.which("pytest"):
+            cmd = ["pytest", "-q", "--tb=short"]
+            label = "pytest"
+        else:
+            cmd = [sys.executable, "-m", "unittest", "discover"]
+            label = "unittest"
+    if not cmd:
+        return "No test runner auto-detected in workspace (checked pytest/unittest, vitest/npm test, cargo test, go test). Use run_command to run a custom test command."
+    try:
+        p = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, timeout=t_sec, creationflags=no_win)
+        out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
+        status = "PASS" if p.returncode == 0 else "FAIL"
+        return f"[{label} {status} — exit_code={p.returncode}]\n{compact_text(out or '(no output)', 10000)}"
+    except subprocess.TimeoutExpired:
+        return f"[{label} TIMEOUT after {t_sec}s]"
+    except Exception as exc:
+        return f"[{label} ERROR: {type(exc).__name__}: {exc}]"
+
+
 def _apply_single_edit(text, target, replacement):
     """Exact replace first; fallback to trailing-whitespace-tolerant line match."""
     if not target:
@@ -3719,7 +3823,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(args["content"])
-            return f"OK: wrote {len(args['content'])} bytes to {target}" + _run_file_diagnostics(target), {}
+            return f"OK: wrote {len(args['content'])} bytes to {target}" + _run_file_diagnostics(target, workdir=workdir), {}
 
         if name == "edit_file":
             target = resolve_path(args["path"], workdir)
@@ -3729,6 +3833,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             if isinstance(edits, list) and edits:
                 updated = text
                 modes = []
+                touched = []
                 for idx, ed in enumerate(edits, 1):
                     t_str = ed.get("target", "")
                     r_str = ed.get("replacement", "")
@@ -3737,10 +3842,11 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
                         return f"ERROR: edit {idx}/{len(edits)} failed in {target} ({match_mode})", {}
                     updated = res_txt
                     modes.append(match_mode)
+                    touched.append(t_str)
                 save_checkpoint(sid, target)
                 with open(target, "w", encoding="utf-8") as f:
                     f.write(updated)
-                return f"OK: applied {len(edits)} edit(s) to {target} [{', '.join(modes)}]" + _run_file_diagnostics(target), {}
+                return f"OK: applied {len(edits)} edit(s) to {target} [{', '.join(modes)}]" + _run_file_diagnostics(target, workdir=workdir) + _edit_impact_hint("\n".join(touched), target, workdir), {}
             res_txt, match_mode = _apply_single_edit(text, args.get("target", ""), args.get("replacement", ""))
             if res_txt is None:
                 return f"ERROR: target text not found in {target} ({match_mode})", {}
@@ -3748,10 +3854,13 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             with open(target, "w", encoding="utf-8") as f:
                 f.write(res_txt)
             note = f" [{match_mode}]" if match_mode != "exact" else ""
-            return f"OK: edited {target}{note}" + _run_file_diagnostics(target), {}
+            return f"OK: edited {target}{note}" + _run_file_diagnostics(target, workdir=workdir) + _edit_impact_hint(args.get("target", ""), target, workdir), {}
 
         if name == "apply_patch":
             return _apply_unified_patch(args.get("patch", ""), workdir, sid=sid), {}
+
+        if name == "run_tests":
+            return _auto_run_tests(workdir, target=args.get("target") or "", timeout=args.get("timeout") or 60), {}
 
         if name == "search_text":
             q = (args.get("query") or "").lower()
@@ -4742,21 +4851,24 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
 
 PERSONAS = {
     "ctf": (
-        "SPECIALIZATION — Security & Puzzle Analysis (Authorized Local Lab): "
-        "Approach challenges systematically via binary/protocol/source triage, mathematical invariants, "
-        "and reproducible verification scripts. Validate every hypothesis empirically."
+        "SPECIALIZATION — Security, Reverse Engineering & CTF Analysis (Authorized Local Lab):\n"
+        "- Triage systematically: identify file type, architecture, protections, protocol framing, and attack surface before guessing.\n"
+        "- Work from mathematical invariants and concrete byte/register evidence, never brute-force blindly.\n"
+        "- Write clean, reproducible solver/verification scripts, run them against the real artifact, and confirm the exact output/flag empirically.\n"
+        "- Report key findings, exact offsets/lines, and final verified proof concisely."
     ),
     "coder": (
-        "SPECIALIZATION — Principal Web, Full-Stack & Design-Systems Engineer: "
-        "Read existing code and callers before editing. Zero generic AI slop — no aurora/neon gradients, "
-        "no boilerplate layouts, no lazy stubs. Build classy, responsive, accessible, 60fps interfaces with "
-        "tight security (no XSS/CSRF/injection/leaked secrets) and lean high-speed bundles (fast LCP/INP/CLS). "
-        "Verify every change with compilers, linters, or tests."
+        "SPECIALIZATION — Web Beast / Principal Full-Stack & Design-Systems Engineer:\n"
+        "- Ground & Root-Cause: Read real files, `repo_map`, and cross-file callers (`find_references`) before editing. Fix root causes, never symptoms; write minimal direct diffs with zero stubs or speculative abstractions.\n"
+        "- Craft & Color: Zero generic AI slop (no purple/blue neon aurora gradients, no glowing blobs, no cookie-cutter SaaS cards). Use crisp architectural hierarchy, 60/30/10 color discipline, WCAG AA+ contrast, responsive layouts, and 60fps transform/opacity motion.\n"
+        "- Security & Speed: Escape output, validate inputs, enforce authz/CSRF/SSRF/path-traversal boundaries, never leak secrets, keep bundles lean and fast (LCP/INP/CLS).\n"
+        "- Verify: Run `run_tests` or fresh compiler/lint/browser output before declaring done; flag anything unverified."
     ),
     "critic": (
-        "SPECIALIZATION — Staff Code & Architecture Reviewer: "
-        "Hunt for subtle logic flaws, race conditions, state desyncs, performance bottlenecks, "
-        "and edge-case failures. Cite exact file paths/lines and provide concrete fixes."
+        "SPECIALIZATION — Staff Code, Security & Architecture Reviewer:\n"
+        "- Hunt for real defects: broken invariants, subtle logic bugs, race conditions, state desyncs, resource/handle leaks, missing error handling, performance bottlenecks, and security vulnerabilities.\n"
+        "- Check cross-file callers (`find_references`) and edge cases (empty/null, Windows paths, large inputs, concurrency, failure paths).\n"
+        "- Rank issues by real severity with exact `file:line`, concrete failure mechanism, and minimal fix. Zero nitpicking, zero sycophancy."
     ),
 }
 

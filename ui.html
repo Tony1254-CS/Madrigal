@@ -117,13 +117,59 @@
     background-size: 24px 24px;
   }
 
-  /* Optional Frosted Acrylic blur on overlays, modals, menus, composer */
+  /* Optional Liquid Glassmorphism Blur — translucent surfaces + real specular depth */
+  html.fx-glass body {
+    background-image:
+      radial-gradient(ellipse 70% 55% at 18% 8%, rgba(59, 130, 246, 0.14), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 88% 85%, rgba(99, 102, 241, 0.10), transparent 60%);
+    background-attachment: fixed;
+  }
+  html.fx-glass[data-theme="light"] body {
+    background-image:
+      radial-gradient(ellipse 70% 55% at 18% 8%, rgba(59, 130, 246, 0.09), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 88% 85%, rgba(14, 165, 233, 0.07), transparent 60%);
+  }
   html.fx-glass .composer-card,
   html.fx-glass .modal,
   html.fx-glass .slash-menu,
-  html.fx-glass .plus-menu {
-    backdrop-filter: blur(20px) saturate(135%);
-    -webkit-backdrop-filter: blur(20px) saturate(135%);
+  html.fx-glass .plus-menu,
+  html.fx-glass .tel-pop,
+  html.fx-glass #personaPopover,
+  html.fx-glass #permPopover,
+  html.fx-glass #folderPopover,
+  html.fx-glass .sidebar,
+  html.fx-glass .header,
+  html.fx-glass .set-card {
+    background: rgba(24, 26, 32, 0.64) !important;
+    backdrop-filter: blur(22px) saturate(165%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
+    border-color: rgba(255, 255, 255, 0.13) !important;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  }
+  html.fx-glass[data-theme="light"] .composer-card,
+  html.fx-glass[data-theme="light"] .modal,
+  html.fx-glass[data-theme="light"] .slash-menu,
+  html.fx-glass[data-theme="light"] .plus-menu,
+  html.fx-glass[data-theme="light"] .tel-pop,
+  html.fx-glass[data-theme="light"] #personaPopover,
+  html.fx-glass[data-theme="light"] #permPopover,
+  html.fx-glass[data-theme="light"] #folderPopover,
+  html.fx-glass[data-theme="light"] .sidebar,
+  html.fx-glass[data-theme="light"] .header,
+  html.fx-glass[data-theme="light"] .set-card {
+    background: rgba(255, 255, 255, 0.68) !important;
+    border-color: rgba(0, 0, 0, 0.10) !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  }
+  html:not(.fx-glass) .composer-card,
+  html:not(.fx-glass) .modal,
+  html:not(.fx-glass) .slash-menu,
+  html:not(.fx-glass) .plus-menu,
+  html:not(.fx-glass) .sidebar,
+  html:not(.fx-glass) .header,
+  html:not(.fx-glass) .set-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
   html[data-theme="glass-dark"] .sidebar,
   html[data-theme="glass-dark"] .header,
