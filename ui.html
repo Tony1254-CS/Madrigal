@@ -2574,7 +2574,8 @@
   function renderMd(raw) {
     const blocks = [];
     const stash = (html) => { const i = blocks.length; blocks.push(html); return `\u0000B${i}\u0000`; };
-    let t = String(raw || "").replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, lang, code) => stash(codeBlockHtml(lang, code)));
+    // Strip any literal NUL bytes from untrusted input so block placeholders cannot collide
+    let t = String(raw || "").replace(/\u0000/g, "").replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, lang, code) => stash(codeBlockHtml(lang, code)));
     t = t.replace(/```([\w+-]*)\n([\s\S]*)$/, (_, lang, code) => stash(codeBlockHtml(lang, code)));
 
     const lines = t.split("\n");
@@ -2649,7 +2650,7 @@
       }
       out.push(`<p>${pLines.join("<br>")}</p>`);
     }
-    return out.join("\n").replace(/\u0000B(\d+)\u0000/g, (_, idx) => blocks[Number(idx)]);
+    return out.join("\n").replace(/\u0000B(\d+)\u0000/g, (_, idx) => blocks[Number(idx)] ?? "");
   }
 
   function wireCopy(root) {

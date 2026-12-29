@@ -2,18 +2,20 @@
 """
 Madrigal Windows Desktop App Launcher (pywebview + embedded HTTP server).
 Reuses ../app.py and ../ui.html directly without opening a browser tab.
+Hardened with exclusive localhost binding, per-launch auth token, and zero-sleep startup.
 """
 
 import os
+import secrets
 import socket
 import sys
 import threading
-import time
+from http.server import ThreadingHTTPServer
 
 # Locate Madrigal core (parent folder when running from source, _MEIPASS when bundled)
 if getattr(sys, "frozen", False):
     CORE_DIR = sys._MEIPASS
-    # Store mutable user data in %LOCALAPPDATA%\Madrigal (never inside read-only Program Files!)
+    # Store mutable user data in %LOCALAPPDATA%\Madrigal (never inside read-only Program Files)
     local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     DATA_ROOT = os.path.join(local_app, "Madrigal")
 else:
@@ -29,40 +31,80 @@ if CORE_DIR not in sys.path:
 os.environ.setdefault("MADRIGAL_CONFIG_PATH", os.path.join(DATA_ROOT, "config.json"))
 os.environ.setdefault("MADRIGAL_DATA_DIR", os.path.join(DATA_ROOT, "data"))
 
+# Enforce a strong per-launch auth token so no local process or browser tab can hijack the API
+if not os.environ.get("MADRIGAL_AUTH_TOKEN"):
+    os.environ["MADRIGAL_AUTH_TOKEN"] = secrets.token_urlsafe(32)
+
 import app as madrigal_app  # noqa: E402
-from http.server import ThreadingHTTPServer  # noqa: E402
 
 
-def find_free_port(preferred=8766):
-    for port in (preferred, 8767, 8768, 0):
+class ExclusiveHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound exclusively to loopback (prevents Windows port hijacking)."""
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def bind_and_start_backend(preferred_ports=(8766, 8767, 8768, 0)):
+    """Bind directly (no TOCTOU port probe race) and start server + scheduler threads."""
+    last_err = None
+    server = None
+    for port in preferred_ports:
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind(("127.0.0.1", port))
-                return s.getsockname()[1]
-        except OSError:
-            continue
-    return 0
+            server = ExclusiveHTTPServer(("127.0.0.1", port), madrigal_app.Handler)
+            break
+        except OSError as e:
+            last_err = e
+    if server is None:
+        raise RuntimeError(f"Failed to bind local Madrigal server: {last_err}")
+
+    actual_port = server.server_address[1]
+    madrigal_app.PORT = actual_port
+    # Ensure auth token is always synced even if app module read env earlier
+    madrigal_app.AUTH_TOKEN = os.environ["MADRIGAL_AUTH_TOKEN"]
+
+    # Socket is already listening synchronously — zero blind sleep needed
+    threading.Thread(target=madrigal_app.scheduler_loop, daemon=True, name="madrigal-scheduler").start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True, name="madrigal-http").start()
+    return server, actual_port
 
 
-def start_backend(port):
-    madrigal_app.PORT = port
-    server = ThreadingHTTPServer(("127.0.0.1", port), madrigal_app.Handler)
-    threading.Thread(target=madrigal_app.scheduler_loop, daemon=True).start()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
+def _shutdown_cleanly(server):
+    try:
+        mcp = getattr(madrigal_app, "MCP_MANAGER", None)
+        if mcp and hasattr(mcp, "close_all"):
+            mcp.close_all()
+    except Exception:
+        pass
+    try:
+        br = getattr(madrigal_app, "LIVE_BROWSER", None)
+        if br and hasattr(br, "close"):
+            br.close()
+    except Exception:
+        pass
+    try:
+        server.shutdown()
+        server.server_close()
+    except Exception:
+        pass
 
 
 def main():
-    port = find_free_port(8766)
-    url = f"http://127.0.0.1:{port}"
-    server = start_backend(port)
-    time.sleep(0.25)
+    server, port = bind_and_start_backend()
+    base_url = f"http://127.0.0.1:{port}"
+    # Server exchanges ?token= once into an HttpOnly; SameSite=Strict cookie and 303-redirects to /
+    launch_url = f"{base_url}/?token={madrigal_app.AUTH_TOKEN}"
 
     try:
         import webview
+
         window = webview.create_window(
             "Madrigal",
-            url=url,
+            url=launch_url,
             width=1340,
             height=860,
             min_size=(820, 560),
@@ -79,20 +121,19 @@ def main():
         madrigal_app._NATIVE_FOLDER_PICKER = _native_pick
         webview.start(debug=False)
     except Exception as e:
-        print(f"WebView launch failed ({e}); opening in default browser at {url}")
+        print(f"WebView launch failed ({e}); opening in default browser at {base_url}")
         import webbrowser
-        webbrowser.open(url)
+
+        opened = webbrowser.open(launch_url)
+        if not opened:
+            print(f"Open this URL manually: {launch_url}")
+        stop_event = threading.Event()
         try:
-            while True:
-                time.sleep(1)
+            stop_event.wait()
         except KeyboardInterrupt:
             pass
     finally:
-        try:
-            server.shutdown()
-            server.server_close()
-        except Exception:
-            pass
+        _shutdown_cleanly(server)
 
 
 if __name__ == "__main__":

@@ -173,9 +173,16 @@ def main(argv=None):
     mode = _normalize_mode(args.mode)
     workdir = os.path.abspath(args.workdir)
     if args.model:
-        cfg = madrigal_app.load_config()
-        cfg["model"] = args.model
-        madrigal_app.save_config(cfg)
+        # Session-local override only: never mutate global config.json on disk
+        _orig_load_cfg = madrigal_app.load_config
+        _override_model = args.model
+
+        def _scoped_load_config():
+            c = dict(_orig_load_cfg())
+            c["model"] = _override_model
+            return c
+
+        madrigal_app.load_config = _scoped_load_config
 
     session = _make_session(args.session, mode, workdir, args.prompt or "CLI session")
     sid = session["id"]
@@ -240,15 +247,26 @@ def main(argv=None):
             print(madrigal_app.session_diff(sid))
             continue
         if user_text == "/undo":
-            ok, msg = madrigal_app.undo_last_checkpoint(sid)
-            print(msg if isinstance(msg, str) else json.dumps(ok))
+            res = madrigal_app.undo_last_checkpoint(sid)
+            if isinstance(res, dict):
+                if res.get("ok"):
+                    print(f"Restored: {res.get('restored')} ({res.get('remaining', 0)} checkpoints remaining)")
+                else:
+                    print(res.get("error") or "Nothing to undo.")
+            else:
+                print(str(res))
             continue
         if user_text == "/git":
-            st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=10)
-            df = subprocess.run(["git", "diff", "--stat"], cwd=workdir, capture_output=True, text=True, timeout=10)
-            print((st.stdout + st.stderr).strip())
-            if df.stdout.strip():
-                print(df.stdout.strip())
+            try:
+                st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=10)
+                df = subprocess.run(["git", "diff", "--stat"], cwd=workdir, capture_output=True, text=True, timeout=10)
+                print((st.stdout + st.stderr).strip())
+                if df.stdout.strip():
+                    print(df.stdout.strip())
+            except FileNotFoundError:
+                print("git is not installed or not on PATH.")
+            except subprocess.TimeoutExpired:
+                print("git command timed out.")
             continue
         if user_text == "/clear":
             session = _make_session(None, mode, workdir, "CLI session")

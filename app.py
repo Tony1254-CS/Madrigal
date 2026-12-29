@@ -1104,12 +1104,198 @@ def load_config():
     return cfg
 
 
-def save_config(new_cfg):
-    cfg = load_config()
-    cfg.update(new_cfg)
+_SECRET_MASK_PREFIX = "••••••••"
+_ALLOWED_CONFIG_KEYS = {
+    "provider", "base_url", "api_key", "model", "provider_profiles",
+    "provider_models_cache", "model_context_limits", "context_limit_mode",
+    "context_limit_custom", "context_limit", "system_prompt", "temperature",
+    "max_tokens", "max_steps", "default_workdir", "recent_workdirs",
+    "review_policy", "terminal_policy", "browser_policy", "mcp_policy",
+    "whisper_model", "theme", "accent", "font_size", "agent_presets",
+    "active_preset_id", "remote_linux_url", "remote_linux_token",
+    "remote_linux_enabled", "web_search_enabled", "reasoning_effort",
+    "stream", "auto_compact", "auto_title", "compact_threshold",
+}
+_UI_CACHE = {"key": None, "raw": b"", "gz": b""}
+_UI_CACHE_LOCK = threading.Lock()
+_USAGE_CACHE = {"ts": 0.0, "data": None}
+_USAGE_CACHE_LOCK = threading.Lock()
+
+
+def _atomic_write_text(path, text, encoding="utf-8"):
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(path)}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp, "w", encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json(path, obj, indent=2):
+    _atomic_write_text(path, json.dumps(obj, indent=indent, ensure_ascii=False))
+
+
+def _mask_secret(val):
+    s = str(val or "")
+    if not s:
+        return ""
+    if len(s) > 8:
+        return _SECRET_MASK_PREFIX + s[-4:]
+    return _SECRET_MASK_PREFIX
+
+
+def _is_masked_secret(val):
+    return isinstance(val, str) and val.startswith(_SECRET_MASK_PREFIX)
+
+
+def _redact_config(cfg):
+    out = dict(cfg or {})
+    ak = str(out.get("api_key") or "")
+    out["has_api_key"] = bool(ak)
+    out["api_key"] = _mask_secret(ak)
+    rlt = str(out.get("remote_linux_token") or "")
+    if "remote_linux_token" in out:
+        out["has_remote_linux_token"] = bool(rlt)
+        out["remote_linux_token"] = _mask_secret(rlt)
+    profs = out.get("provider_profiles")
+    if isinstance(profs, dict):
+        red_profs = {}
+        for k, v in profs.items():
+            if isinstance(v, dict):
+                pv = dict(v)
+                pak = str(pv.get("api_key") or "")
+                pv["has_api_key"] = bool(pak)
+                pv["api_key"] = _mask_secret(pak)
+                red_profs[k] = pv
+            else:
+                red_profs[k] = v
+        out["provider_profiles"] = red_profs
+    return out
+
+
+def _origin_pair(url):
+    p = urllib.parse.urlparse((url or "").strip())
+    return (p.scheme.lower(), p.netloc.lower())
+
+
+def _is_ip_blocked(ip_obj, allow_local=False):
+    if ip_obj.is_multicast or ip_obj.is_unspecified:
+        return True
+    # Always block cloud metadata & link-local (169.254.0.0/16, fe80::/10)
+    if ip_obj.is_link_local or str(ip_obj) in ("169.254.169.254", "fd00:ec2::254"):
+        return True
+    if not allow_local and (ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_reserved):
+        return True
+    return False
+
+
+def _validate_outbound_url(url, allow_local=False):
+    import ipaddress
+    import socket as _sock
+    u = (url or "").strip()
+    p = urllib.parse.urlparse(u)
+    if p.scheme.lower() not in ("http", "https"):
+        raise ValueError("Only http/https URLs are allowed")
+    host = (p.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("URL hostname is required")
+    if not allow_local and host in ("localhost", "localhost.localdomain", "metadata.google.internal"):
+        raise ValueError("Blocked internal/local hostname")
+    try:
+        ip_direct = ipaddress.ip_address(host)
+        if _is_ip_blocked(ip_direct, allow_local=allow_local):
+            raise ValueError(f"Blocked IP address: {host}")
+        return u
+    except ValueError as e:
+        if "Blocked" in str(e):
+            raise
+    try:
+        infos = _sock.getaddrinfo(host, p.port or (443 if p.scheme.lower() == "https" else 80), proto=_sock.IPPROTO_TCP)
+    except Exception:
+        # Let urlopen report DNS errors naturally if unresolvable, unless clearly localhost alias
+        return u
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(addr.split("%")[0])
+            if _is_ip_blocked(ip_obj, allow_local=allow_local):
+                raise ValueError(f"Blocked target address resolved for {host}")
+        except ValueError as e:
+            if "Blocked" in str(e):
+                raise
+    return u
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_local=False):
+        self.allow_local = allow_local
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_outbound_url(newurl, allow_local=self.allow_local)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_open_url(req, timeout=20, allow_local=False):
+    url = req.full_url if hasattr(req, "full_url") else str(req)
+    _validate_outbound_url(url, allow_local=allow_local)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=get_ssl_context()),
+        _SafeRedirectHandler(allow_local=allow_local),
+    )
+    return opener.open(req, timeout=timeout)
+
+
+def _filter_config_updates(new_cfg, restrict_keys=False):
+    if not isinstance(new_cfg, dict):
+        return {}
+    out = {}
+    for k, v in new_cfg.items():
+        if restrict_keys and k not in _ALLOWED_CONFIG_KEYS:
+            continue
+        out[k] = v
+    return out
+
+
+def save_config(new_cfg, restrict_keys=False):
+    incoming = _filter_config_updates(new_cfg, restrict_keys=restrict_keys)
     with LOCK:
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
+        cfg = dict(DEFAULT_CONFIG)
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    cfg.update(json.load(f))
+            except Exception:
+                pass
+        # Preserve stored secrets if client echoed back masked placeholders
+        for sk in ("api_key", "remote_linux_token"):
+            if sk in incoming and _is_masked_secret(incoming[sk]):
+                incoming[sk] = cfg.get(sk, "")
+        if "provider_profiles" in incoming and isinstance(incoming["provider_profiles"], dict):
+            existing_profs = cfg.get("provider_profiles") if isinstance(cfg.get("provider_profiles"), dict) else {}
+            merged_profs = {}
+            for pk, pv in incoming["provider_profiles"].items():
+                if isinstance(pv, dict):
+                    npv = dict(pv)
+                    if _is_masked_secret(npv.get("api_key")):
+                        old_p = existing_profs.get(pk) if isinstance(existing_profs.get(pk), dict) else {}
+                        npv["api_key"] = old_p.get("api_key", "")
+                    merged_profs[pk] = npv
+            incoming["provider_profiles"] = merged_profs
+        cfg.update(incoming)
+        _atomic_write_json(CONFIG_PATH, cfg, indent=2)
     return cfg
 
 
@@ -1129,6 +1315,8 @@ def safe_id(val):
 
 
 def session_path(sid):
+    if not safe_id(sid):
+        raise ValueError(f"Invalid session id: {sid!r}")
     return os.path.join(SESSIONS_DIR, f"{sid}.json")
 
 
@@ -1145,10 +1333,7 @@ def save_session(session):
     session["updated_at"] = datetime.datetime.now().isoformat()
     with LOCK:
         p = session_path(session["id"])
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(session, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, p)
+        _atomic_write_json(p, session, indent=2)
 
 
 def list_sessions(query=""):
@@ -1223,48 +1408,53 @@ def compact_text(text, max_chars):
 
 def compress_image(raw_bytes, orig_name, max_dim=1280, quality=82):
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = 40_000_000
     orig_size = len(raw_bytes)
-    img = Image.open(io.BytesIO(raw_bytes))
-    w, h = img.size
-    if orig_size <= 220 * 1024 and max(w, h) <= max_dim:
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        w, h = img.size
+        if orig_size <= 220 * 1024 and max(w, h) <= max_dim:
+            return raw_bytes, os.path.splitext(orig_name)[1].lower() or ".png", orig_size, orig_size, f"{w}x{h}"
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            bg.paste(img, mask=img.split()[-1] if "A" in img.mode else None)
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        if max(w, h) > max_dim:
+            img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        comp = buf.getvalue()
+        if len(comp) < orig_size:
+            return comp, ".jpg", orig_size, len(comp), f"{w}x{h}->{img.size[0]}x{img.size[1]}"
         return raw_bytes, os.path.splitext(orig_name)[1].lower() or ".png", orig_size, orig_size, f"{w}x{h}"
-    if img.mode in ("RGBA", "LA", "P"):
-        bg = Image.new("RGB", img.size, (255, 255, 255))
-        if img.mode == "P":
-            img = img.convert("RGBA")
-        bg.paste(img, mask=img.split()[-1] if "A" in img.mode else None)
-        img = bg
-    elif img.mode != "RGB":
-        img = img.convert("RGB")
-    if max(w, h) > max_dim:
-        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    comp = buf.getvalue()
-    if len(comp) < orig_size:
-        return comp, ".jpg", orig_size, len(comp), f"{w}x{h}->{img.size[0]}x{img.size[1]}"
-    return raw_bytes, os.path.splitext(orig_name)[1].lower() or ".png", orig_size, orig_size, f"{w}x{h}"
 
 
 def extract_pdf(filepath):
     import pymupdf
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = 40_000_000
     doc = pymupdf.open(filepath)
     texts, page_images = [], []
-    for idx in range(min(len(doc), 30)):
-        page = doc[idx]
-        t = (page.get_text("text") or "").strip()
-        if t:
-            texts.append(f"--- Page {idx + 1} ---\n{t}")
-        elif len(page_images) < 3:
-            pix = page.get_pixmap(dpi=100)
-            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-            img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-            img_name = f"pdf_{uuid.uuid4().hex[:10]}_p{idx+1}.jpg"
-            img.save(os.path.join(UPLOADS_DIR, img_name), format="JPEG", quality=78, optimize=True)
-            page_images.append(img_name)
-    total_pages = len(doc)
-    doc.close()
+    try:
+        for idx in range(min(len(doc), 30)):
+            page = doc[idx]
+            t = (page.get_text("text") or "").strip()
+            if t:
+                texts.append(f"--- Page {idx + 1} ---\n{t}")
+            elif len(page_images) < 3:
+                pix = page.get_pixmap(dpi=100)
+                with Image.open(io.BytesIO(pix.tobytes("png"))) as raw_img:
+                    img = raw_img.convert("RGB")
+                    img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                    img_name = f"pdf_{uuid.uuid4().hex[:10]}_p{idx+1}.jpg"
+                    img.save(os.path.join(UPLOADS_DIR, img_name), format="JPEG", quality=78, optimize=True)
+                    page_images.append(img_name)
+        total_pages = len(doc)
+    finally:
+        doc.close()
     return compact_text("\n\n".join(texts), 18000), page_images, total_pages
 
 
@@ -1299,7 +1489,17 @@ def image_to_data_url(filename):
 _NATIVE_FOLDER_PICKER = None
 
 
+_NATIVE_FOLDER_PICKER = None
+
+
 def pick_folder_dialog(initial_dir=""):
+    if _NATIVE_FOLDER_PICKER is not None:
+        try:
+            picked = _NATIVE_FOLDER_PICKER(initial_dir or BASE_DIR)
+            if picked is not None:
+                return str(picked).strip()
+        except Exception:
+            pass
     if callable(_NATIVE_FOLDER_PICKER):
         try:
             picked = _NATIVE_FOLDER_PICKER(initial_dir or BASE_DIR)
@@ -1307,8 +1507,8 @@ def pick_folder_dialog(initial_dir=""):
                 return str(picked).strip()
         except Exception:
             pass
-    init = (initial_dir or BASE_DIR).replace("'", "''")
-    # Modern Windows 10/11 IFileOpenDialog folder picker via COM (zero legacy Win95 tree dialog, no black console)
+    init_dir = initial_dir or BASE_DIR
+    # Modern Windows 10/11 IFileOpenDialog folder picker via COM (path passed safely via env var, zero string interpolation)
     ps = (
         "Add-Type -TypeDefinition @'\n"
         "using System; using System.Runtime.InteropServices;\n"
@@ -1336,12 +1536,14 @@ def pick_folder_dialog(initial_dir=""):
         "  }\n"
         "}\n"
         "'@; "
-        f"Write-Output ([ModernFolder]::Pick('{init}'))"
+        "Write-Output ([ModernFolder]::Pick($env:MADRIGAL_PICK_INIT))"
     )
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = os.environ.copy()
+    env["MADRIGAL_PICK_INIT"] = str(init_dir)
     res = subprocess.run(
         ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps],
-        capture_output=True, text=True, timeout=180, creationflags=cflags,
+        capture_output=True, text=True, timeout=180, creationflags=cflags, env=env,
     )
     return (res.stdout or "").strip()
 
@@ -1422,46 +1624,62 @@ def save_checkpoint(sid, file_path):
     """Snapshot a file's previous bytes before Agent overwrites/edits it (enables /undo & /diff)."""
     if not sid or not os.path.isfile(file_path):
         return
+    if not safe_id(sid):
+        return
     try:
         cdir = os.path.join(CHECKPOINTS_DIR, sid)
         os.makedirs(cdir, exist_ok=True)
         idx_path = os.path.join(cdir, "index.json")
-        idx = json.load(open(idx_path, encoding="utf-8")) if os.path.exists(idx_path) else []
+        if os.path.exists(idx_path):
+            with open(idx_path, "r", encoding="utf-8") as rf:
+                idx = json.load(rf)
+        else:
+            idx = []
         snap_name = f"{len(idx):04d}_{uuid.uuid4().hex[:6]}.bak"
         shutil.copy2(file_path, os.path.join(cdir, snap_name))
-        idx.append({"path": file_path, "snap": snap_name, "ts": datetime.datetime.now().isoformat()})
-        with open(idx_path, "w", encoding="utf-8") as f:
-            json.dump(idx, f, indent=2)
+        idx.append({"path": os.path.realpath(file_path), "snap": snap_name, "ts": datetime.datetime.now().isoformat()})
+        _atomic_write_json(idx_path, idx, indent=2)
     except Exception:
         pass
 
 
 def undo_last_checkpoint(sid):
-    cdir = os.path.join(CHECKPOINTS_DIR, sid or "")
+    if not safe_id(sid):
+        return {"ok": False, "error": "Invalid session id."}
+    cdir = os.path.join(CHECKPOINTS_DIR, sid)
     idx_path = os.path.join(cdir, "index.json")
     if not os.path.exists(idx_path):
         return {"ok": False, "error": "No checkpoints to undo in this session."}
-    idx = json.load(open(idx_path, encoding="utf-8"))
+    with open(idx_path, "r", encoding="utf-8") as rf:
+        idx = json.load(rf)
     if not idx:
         return {"ok": False, "error": "No checkpoints left to undo."}
     last = idx.pop()
-    snap_path = os.path.join(cdir, last["snap"])
+    snap_name = os.path.basename(last.get("snap") or "")
+    target_path = last.get("path") or ""
+    if not snap_name or not target_path:
+        return {"ok": False, "error": "Corrupt checkpoint entry."}
+    snap_path = os.path.join(cdir, snap_name)
+    if os.path.commonpath([os.path.realpath(cdir), os.path.realpath(snap_path)]) != os.path.realpath(cdir):
+        return {"ok": False, "error": "Invalid checkpoint snapshot path."}
     if os.path.exists(snap_path):
-        os.makedirs(os.path.dirname(last["path"]) or ".", exist_ok=True)
-        shutil.copy2(snap_path, last["path"])
+        os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
+        shutil.copy2(snap_path, target_path)
         os.remove(snap_path)
-    with open(idx_path, "w", encoding="utf-8") as f:
-        json.dump(idx, f, indent=2)
-    return {"ok": True, "restored": last["path"], "remaining": len(idx)}
+    _atomic_write_json(idx_path, idx, indent=2)
+    return {"ok": True, "restored": target_path, "remaining": len(idx)}
 
 
 def session_diff(sid):
     import difflib
-    cdir = os.path.join(CHECKPOINTS_DIR, sid or "")
+    if not safe_id(sid):
+        return "Invalid session id."
+    cdir = os.path.join(CHECKPOINTS_DIR, sid)
     idx_path = os.path.join(cdir, "index.json")
     if not os.path.exists(idx_path):
         return "No file edits recorded in this session yet."
-    idx = json.load(open(idx_path, encoding="utf-8"))
+    with open(idx_path, "r", encoding="utf-8") as rf:
+        idx = json.load(rf)
     if not idx:
         return "No file edits recorded in this session yet."
     # Compare earliest snapshot per file against current file on disk
@@ -2034,6 +2252,7 @@ class MCPClient:
 
     def _rpc_http(self, method, params=None, notify=False):
         url = self.cfg.get("url", "").strip()
+        _validate_outbound_url(url, allow_local=True)
         payload = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             payload["params"] = params
@@ -2042,8 +2261,8 @@ class MCPClient:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         headers.update(self.cfg.get("headers") or {})
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
-            body = r.read().decode("utf-8", errors="replace").strip()
+        with _safe_open_url(req, timeout=20, allow_local=True) as r:
+            body = r.read(4 * 1024 * 1024).decode("utf-8", errors="replace").strip()
         if notify or not body:
             return {}
         return json.loads(body)
@@ -2108,6 +2327,7 @@ class MCPClient:
                         errors="replace",
                         env=env,
                         shell=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                 init = self._rpc("initialize", {
                     "protocolVersion": "2024-11-05",
@@ -2359,6 +2579,17 @@ class MCPManager:
             },
         }
 
+    def close_all(self):
+        with self._lock:
+            clients = list(self._clients.values())
+            self._clients.clear()
+            self._tool_map.clear()
+        for cli in clients:
+            try:
+                cli.close()
+            except Exception:
+                pass
+
 
 MCP_MANAGER = MCPManager()
 
@@ -2464,7 +2695,21 @@ def manage_bg_task(action, task_id=""):
     if act == "kill":
         proc = info["proc"]
         if proc.poll() is None:
-            proc.terminate()
+            try:
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        capture_output=True, timeout=5,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                else:
+                    import signal as _sig
+                    os.killpg(os.getpgid(proc.pid), _sig.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -2473,6 +2718,18 @@ def manage_bg_task(action, task_id=""):
             info["log_f"].close()
         except Exception:
             pass
+        with _BG_LOCK:
+            _BG_TASKS.pop(task_id, None)
+            # Prune old exited tasks so _BG_TASKS cannot grow unboundedly
+            if len(_BG_TASKS) > 50:
+                dead = [k for k, v in _BG_TASKS.items() if v["proc"].poll() is not None]
+                for k in dead[:-20]:
+                    old = _BG_TASKS.pop(k, None)
+                    if old:
+                        try:
+                            old["log_f"].close()
+                        except Exception:
+                            pass
         return f"OK: stopped background task `{task_id}` (pid={proc.pid})"
     return f"ERROR: unknown bg_task action '{act}' (use list, logs, kill)"
 
@@ -2550,12 +2807,14 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
             p = subprocess.run(
                 ["wsl", "-d", target_distro, "--cd", wsl_wd, "--", "bash", "-lc", cmd_text],
                 capture_output=True, text=True, timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             used = f"wsl:{target_distro}"
         else:
             p = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", cmd_text],
                 cwd=wd, capture_output=True, text=True, timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             used = "powershell"
         out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
@@ -3162,10 +3421,12 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
 
         if name == "fetch_url":
             u = (args.get("url") or "").strip()
-            if not u.startswith(("http://", "https://")):
-                return "ERROR: only http/https URLs allowed", {}
+            try:
+                _validate_outbound_url(u, allow_local=False)
+            except ValueError as ve:
+                return f"ERROR: {ve}", {}
             req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
+            with _safe_open_url(req, timeout=20, allow_local=False) as r:
                 ctype = (r.headers.get("Content-Type") or "").lower()
                 raw = r.read(400_000).decode("utf-8", errors="replace")
             if "html" in ctype or "<html" in raw[:500].lower():
@@ -3177,11 +3438,15 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
 
         if name == "download_url":
             u = (args.get("url") or "").strip()
-            if not u.startswith(("http://", "https://")):
-                return "ERROR: only http/https URLs allowed", {}
+            try:
+                _validate_outbound_url(u, allow_local=False)
+            except ValueError as ve:
+                return f"ERROR: {ve}", {}
             target = resolve_path(args["path"], workdir)
+            if not _is_within_workdir(target, workdir):
+                return "ERROR: download target must be inside the active workspace", {}
             req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=30) as r:
+            with _safe_open_url(req, timeout=30, allow_local=False) as r:
                 data = r.read(MAX_UPLOAD_BYTES + 1)
             if len(data) > MAX_UPLOAD_BYTES:
                 return "ERROR: exceeds 30 MB limit", {}
@@ -4680,8 +4945,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def _safe_cookie_token(self):
+        tok = str(AUTH_TOKEN or "")
+        return re.sub(r"[^a-zA-Z0-9._~-]", "", tok)
+
+    def _is_https_request(self):
+        xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        return xfp == "https"
+
+    def _allowed_hosts(self):
+        allowed = {
+            f"127.0.0.1:{PORT}",
+            f"localhost:{PORT}",
+            f"[::1]:{PORT}",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+        }
+        extra = (os.environ.get("MADRIGAL_ALLOWED_HOSTS") or "").strip()
+        if extra:
+            for item in extra.split(","):
+                h = item.strip().lower()
+                if h:
+                    allowed.add(h)
+        return allowed
+
     def _check_auth(self):
-        """Returns (ok, set_cookie_token). Always allowed when MADRIGAL_AUTH_TOKEN is unset (local mode)."""
+        """Returns (ok, set_cookie_token). Always enforced whenever AUTH_TOKEN is set."""
         if not AUTH_TOKEN:
             return True, False
         import hmac
@@ -4707,46 +4997,75 @@ class Handler(BaseHTTPRequestHandler):
             return True, True
         return False, False
 
-    def _send_security_headers(self):
+    def _send_security_headers(self, include_csp=False):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+        if include_csp:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                "font-src 'self' data: https://fonts.gstatic.com; "
+                "img-src 'self' data: blob: https:; "
+                "connect-src 'self'; "
+                "frame-src 'self' blob: data:; "
+                "object-src 'none'; "
+                "base-uri 'none'; "
+                "form-action 'self'; "
+                "frame-ancestors 'none'",
+            )
 
     def _host_ok(self):
-        """Block DNS rebinding attacks in local mode by strictly validating the Host header."""
-        if AUTH_TOKEN:
-            return True
+        """Block DNS rebinding attacks by strictly validating Host header in ALL modes."""
         host = (self.headers.get("Host") or "").strip().lower()
         if not host:
+            return False
+        if host in self._allowed_hosts():
             return True
-        allowed = {
-            f"127.0.0.1:{PORT}",
-            f"localhost:{PORT}",
-            f"[::1]:{PORT}",
-            "127.0.0.1",
-            "localhost",
-        }
-        return host in allowed
+        # When explicitly using a remote tunnel with AUTH_TOKEN, allow configured tunnel suffixes
+        # only if AUTH_TOKEN is set and host matches a safe hostname syntax (no whitespace/control chars).
+        if AUTH_TOKEN and os.environ.get("MADRIGAL_ALLOW_TUNNEL") == "1":
+            return bool(re.fullmatch(r"[a-z0-9.-]+(:\d{1,5})?", host))
+        return False
 
     def _origin_ok(self):
         if not self._host_ok():
             return False
-        if AUTH_TOKEN:
-            # Remote token-protected mode allows requests matching the active Host header (e.g. trycloudflare.com)
-            origin = self.headers.get("Origin")
-            if not origin:
-                return True
-            host = (self.headers.get("Host") or "").strip().lower()
-            o_host = urllib.parse.urlparse(origin).netloc.lower()
-            return o_host == host or origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
-        origin = self.headers.get("Origin")
-        return (not origin) or origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            return False
+        parsed = urllib.parse.urlparse(origin)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        o_host = parsed.netloc.lower()
+        req_host = (self.headers.get("Host") or "").strip().lower()
+        if o_host in self._allowed_hosts() and o_host == req_host:
+            return True
+        if AUTH_TOKEN and os.environ.get("MADRIGAL_ALLOW_TUNNEL") == "1" and o_host == req_host:
+            return True
+        return False
 
     def _send_json(self, code, obj):
         try:
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            import gzip as _gz
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            use_gz = len(raw) > 2048 and "gzip" in ae
+            body = _gz.compress(raw, compresslevel=5) if use_gz else raw
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Cache-Control", "no-store")
             self._send_security_headers()
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -4774,15 +5093,45 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path in ("/", "/index.html"):
-            with open(UI_PATH, "rb") as f:
-                body = f.read()
+            if set_cookie and AUTH_TOKEN:
+                safe_tok = self._safe_cookie_token()
+                cookie_val = f"madrigal_token={safe_tok}; Path=/; HttpOnly; SameSite=Strict"
+                if self._is_https_request():
+                    cookie_val += "; Secure"
+                try:
+                    self.send_response(303)
+                    self.send_header("Location", "/")
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                    self._send_security_headers(include_csp=True)
+                    self.send_header("Set-Cookie", cookie_val)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                    pass
+                return
+            import gzip as _gz
+            st = os.stat(UI_PATH)
+            ckey = (st.st_mtime_ns, st.st_size)
+            with _UI_CACHE_LOCK:
+                if _UI_CACHE["key"] != ckey:
+                    with open(UI_PATH, "rb") as f:
+                        raw_ui = f.read()
+                    _UI_CACHE["raw"] = raw_ui
+                    _UI_CACHE["gz"] = _gz.compress(raw_ui, compresslevel=6)
+                    _UI_CACHE["key"] = ckey
+                raw_ui = _UI_CACHE["raw"]
+                gz_ui = _UI_CACHE["gz"]
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            use_gz = "gzip" in ae
+            body = gz_ui if use_gz else raw_ui
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-                self._send_security_headers()
-                if set_cookie and AUTH_TOKEN:
-                    self.send_header("Set-Cookie", f"madrigal_token={AUTH_TOKEN}; Path=/; HttpOnly; SameSite=Lax")
+                if use_gz:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                self._send_security_headers(include_csp=True)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -4804,6 +5153,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Cache-Control", "no-cache, must-revalidate")
+                self._send_security_headers()
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -4837,12 +5187,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/config":
-            return self._send_json(200, _config_with_effective_ctx(load_config()))
+            return self._send_json(200, _redact_config(_config_with_effective_ctx(load_config())))
 
         if path == "/api/providers":
             return self._send_json(200, {"providers": PROVIDER_PRESETS})
 
         if path == "/api/usage":
+            now_ts = time.time()
+            with _USAGE_CACHE_LOCK:
+                if _USAGE_CACHE["data"] is not None and (now_ts - _USAGE_CACHE["ts"]) < 5.0:
+                    return self._send_json(200, _USAGE_CACHE["data"])
             cfg = load_config()
             sessions = []
             total_msgs = 0
@@ -4915,7 +5269,7 @@ class Handler(BaseHTTPRequestHandler):
             sessions.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
             top_tools = sorted(tool_counts.items(), key=lambda kv: kv[1], reverse=True)[:8]
             avg_tps = round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0.0
-            return self._send_json(200, {
+            payload = {
                 "provider": cfg.get("provider") or "colab",
                 "model": cfg.get("model") or "",
                 "effective_context_limit": _resolve_context_limit(cfg),
@@ -4936,7 +5290,11 @@ class Handler(BaseHTTPRequestHandler):
                 "avg_tps": avg_tps,
                 "top_tools": [{"name": k, "count": v} for k, v in top_tools],
                 "recent_sessions": sessions[:8],
-            })
+            }
+            with _USAGE_CACHE_LOCK:
+                _USAGE_CACHE["ts"] = time.time()
+                _USAGE_CACHE["data"] = payload
+            return self._send_json(200, payload)
 
         if path == "/api/models/all":
             cfg = load_config()
@@ -5188,8 +5546,7 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("replace") is not None:
                 os.makedirs(DATA_DIR, exist_ok=True)
                 with LOCK:
-                    with open(MEMORY_PATH, "w", encoding="utf-8") as f:
-                        f.write(str(body["replace"]))
+                    _atomic_write_text(MEMORY_PATH, str(body["replace"]))
                 return self._send_json(200, {"ok": True})
             ok = append_user_memory(body.get("fact", ""))
             return self._send_json(200, {"ok": ok})
@@ -5221,9 +5578,9 @@ class Handler(BaseHTTPRequestHandler):
             servers = cfg.setdefault("servers", {})
             if name not in servers:
                 return self._send_json(404, {"error": f"Unknown MCP server: {name}"})
-            servers[name]["enabled"] = enabled
-            with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
+            with LOCK:
+                servers[name]["enabled"] = enabled
+                _atomic_write_json(MCP_CONFIG_PATH, cfg, indent=2)
             return self._send_json(200, MCP_MANAGER.set_enabled(name, enabled, servers[name]))
 
         if path == "/api/mcp/save":
@@ -5249,14 +5606,18 @@ class Handler(BaseHTTPRequestHandler):
                 "description": (body.get("description") or "").strip()[:200],
             }
             if url:
+                try:
+                    _validate_outbound_url(url, allow_local=True)
+                except ValueError as ve:
+                    return self._send_json(400, {"error": f"Invalid MCP URL: {ve}"})
                 entry["url"] = url
             else:
                 entry["command"] = cmd
                 entry["args"] = args
                 entry["env"] = {}
-            servers[name] = entry
-            with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
+            with LOCK:
+                servers[name] = entry
+                _atomic_write_json(MCP_CONFIG_PATH, cfg, indent=2)
             return self._send_json(200, MCP_MANAGER.reload())
 
         if path == "/api/approvals":
@@ -5293,10 +5654,21 @@ class Handler(BaseHTTPRequestHandler):
             preset_map = {p["id"]: p for p in PROVIDER_PRESETS}
             preset = preset_map.get(pid) or {}
             base_url = (body.get("base_url") or preset.get("base_url") or "").strip()
-            api_key = (body.get("api_key") or "").strip()
+            raw_key = (body.get("api_key") or "").strip()
+            old_prof = profiles.get(pid) if isinstance(profiles.get(pid), dict) else {}
+            if _is_masked_secret(raw_key):
+                api_key = old_prof.get("api_key", "")
+            else:
+                api_key = raw_key
             model = (body.get("model") or preset.get("default_model") or "").strip()
             if not base_url:
                 return self._send_json(400, {"ok": False, "error": "API Base URL required"})
+            try:
+                _validate_outbound_url(base_url, allow_local=True)
+            except ValueError as ve:
+                return self._send_json(400, {"ok": False, "error": str(ve)})
+            if _is_masked_secret(raw_key) and old_prof.get("base_url") and _origin_pair(base_url) != _origin_pair(old_prof.get("base_url")):
+                return self._send_json(400, {"ok": False, "error": "Re-enter API key when changing provider base URL"})
             profiles[pid] = {"base_url": base_url, "api_key": api_key, "model": model}
             updates = {"provider_profiles": profiles}
             if body.get("set_active", False):
@@ -5326,7 +5698,7 @@ class Handler(BaseHTTPRequestHandler):
             saved = save_config(updates)
             return self._send_json(200, {
                 "ok": True,
-                "config": _config_with_effective_ctx(saved),
+                "config": _redact_config(_config_with_effective_ctx(saved)),
                 "fetched_count": fetched_count,
                 "fetch_error": fetch_err,
             })
@@ -5361,7 +5733,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 presets.append(entry)
             saved = save_config({"agent_presets": presets})
-            return self._send_json(200, {"ok": True, "preset": entry, "config": _config_with_effective_ctx(saved)})
+            return self._send_json(200, {"ok": True, "preset": entry, "config": _redact_config(_config_with_effective_ctx(saved))})
 
         if path == "/api/presets/apply":
             body = self._read_json()
@@ -5382,17 +5754,28 @@ class Handler(BaseHTTPRequestHandler):
                 "browser_policy": preset.get("browser_policy", cfg.get("browser_policy", "enabled")),
             }
             saved = save_config(updates)
-            return self._send_json(200, {"ok": True, "preset": preset, "config": _config_with_effective_ctx(saved)})
+            return self._send_json(200, {"ok": True, "preset": preset, "config": _redact_config(_config_with_effective_ctx(saved))})
 
         if path == "/api/config":
-            return self._send_json(200, _config_with_effective_ctx(save_config(self._read_json())))
+            return self._send_json(200, _redact_config(_config_with_effective_ctx(save_config(self._read_json(), restrict_keys=True))))
 
         if path == "/api/models":
             body = self._read_json()
             cfg = load_config()
             base_url = (body.get("base_url") or cfg.get("base_url") or "").strip()
-            api_key = body.get("api_key") if "api_key" in body else (cfg.get("api_key") or "")
+            stored_url = (cfg.get("base_url") or "").strip()
             provider = (body.get("provider") or cfg.get("provider") or "").strip()
+            if "api_key" in body and not _is_masked_secret(body.get("api_key")):
+                api_key = body.get("api_key") or ""
+            else:
+                # Never forward stored API key to a different host/scheme (prevents SSRF key exfiltration)
+                if _origin_pair(base_url) != _origin_pair(stored_url) and stored_url:
+                    return self._send_json(400, {"ok": False, "error": "Provide an api_key explicitly when changing base_url", "models": [], "model_meta": {}})
+                api_key = cfg.get("api_key") or ""
+            try:
+                _validate_outbound_url(base_url, allow_local=True)
+            except ValueError as ve:
+                return self._send_json(400, {"ok": False, "error": str(ve), "models": [], "model_meta": {}})
             try:
                 models, meta = _fetch_provider_models(base_url, api_key, provider)
                 updates = {}
@@ -5448,15 +5831,26 @@ class Handler(BaseHTTPRequestHandler):
                 "provider_profiles": profiles,
                 "context_limit_mode": "auto",
             })
-            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+            return self._send_json(200, {"ok": True, "config": _redact_config(_config_with_effective_ctx(saved))})
 
         if path == "/api/health/test":
             body = self._read_json()
             cfg = load_config()
             test_cfg = dict(cfg)
-            for k in ("provider", "base_url", "api_key", "model"):
+            new_url = (body.get("base_url") or cfg.get("base_url") or "").strip()
+            stored_url = (cfg.get("base_url") or "").strip()
+            has_explicit_key = ("api_key" in body) and not _is_masked_secret(body.get("api_key"))
+            if not has_explicit_key and _origin_pair(new_url) != _origin_pair(stored_url) and stored_url:
+                return self._send_json(400, {"ok": False, "error": "Provide an api_key explicitly when testing a different base_url"})
+            try:
+                _validate_outbound_url(new_url, allow_local=True)
+            except ValueError as ve:
+                return self._send_json(400, {"ok": False, "error": str(ve)})
+            for k in ("provider", "base_url", "model"):
                 if k in body:
                     test_cfg[k] = body[k]
+            if has_explicit_key:
+                test_cfg["api_key"] = body["api_key"]
             return self._send_json(200, _check_provider_health(test_cfg, timeout=8))
 
         if path == "/api/browser/login":
@@ -5562,6 +5956,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/jobs/") and path.endswith("/stop"):
             sid = path.split("/", 4)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"error": "invalid session id"})
             conn = None
             with JOBS_LOCK:
                 if sid in JOBS:
@@ -5607,7 +6003,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_json()
                 orig_name = os.path.basename(body.get("filename") or "file.bin")
                 mime = body.get("mime") or mimetypes.guess_type(orig_name)[0] or "application/octet-stream"
-                raw = base64.b64decode(body.get("data_b64") or "")
+                import binascii as _binascii
+                try:
+                    raw = base64.b64decode(body.get("data_b64") or "", validate=True)
+                except (_binascii.Error, ValueError):
+                    return self._send_json(400, {"error": "Invalid base64 payload"})
                 if len(raw) > MAX_UPLOAD_BYTES:
                     return self._send_json(400, {"error": "File too large (>30 MB)"})
                 ext = os.path.splitext(orig_name)[1].lower()[:10]
@@ -5642,11 +6042,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": "commit message required"})
             if not os.path.isdir(wd):
                 return self._send_json(400, {"error": "invalid directory"})
-            add_cmd = ["git", "add", "--"] + [str(f) for f in files] if files else ["git", "add", "-A"]
-            ar = subprocess.run(add_cmd, cwd=wd, capture_output=True, text=True, timeout=15)
+            wd_real = os.path.realpath(wd)
+            safe_files = []
+            for f in files:
+                rel = str(f or "").strip()
+                if not rel:
+                    continue
+                fp_real = os.path.realpath(resolve_path(rel, wd))
+                if os.path.commonpath([wd_real, fp_real]) != wd_real:
+                    return self._send_json(403, {"error": f"path outside workspace: {rel}"})
+                safe_files.append(os.path.relpath(fp_real, wd_real))
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            add_cmd = ["git", "add", "--"] + safe_files if safe_files else ["git", "add", "-A"]
+            ar = subprocess.run(add_cmd, cwd=wd, capture_output=True, text=True, timeout=15, creationflags=cflags)
             if ar.returncode != 0:
                 return self._send_json(400, {"ok": False, "error": (ar.stdout + ar.stderr).strip()})
-            cr = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=15)
+            cr = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=15, creationflags=cflags)
             return self._send_json(200 if cr.returncode == 0 else 400, {"ok": cr.returncode == 0, "output": (cr.stdout + cr.stderr).strip()})
 
         if path == "/api/git/revert":
@@ -5655,10 +6066,13 @@ class Handler(BaseHTTPRequestHandler):
             rel = (body.get("path") or "").strip()
             if not rel:
                 return self._send_json(400, {"error": "file path required"})
-            fp = resolve_path(rel, wd)
-            if os.path.commonpath([os.path.abspath(wd), os.path.abspath(fp)]) != os.path.abspath(wd):
+            wd_real = os.path.realpath(wd)
+            fp_real = os.path.realpath(resolve_path(rel, wd))
+            if os.path.commonpath([wd_real, fp_real]) != wd_real:
                 return self._send_json(403, {"error": "path outside workspace"})
-            rr = subprocess.run(["git", "checkout", "--", rel], cwd=wd, capture_output=True, text=True, timeout=10)
+            safe_rel = os.path.relpath(fp_real, wd_real)
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            rr = subprocess.run(["git", "checkout", "--", safe_rel], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
             return self._send_json(200 if rr.returncode == 0 else 400, {"ok": rr.returncode == 0, "output": (rr.stdout + rr.stderr).strip()})
 
         if path == "/api/chat":
@@ -5772,7 +6186,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path.startswith("/api/schedules/"):
             scid = path.split("/", 3)[3]
-            items = [x for x in load_schedules() if x.get("id") != scid]
+            orig = load_schedules()
+            items = [x for x in orig if x.get("id") != scid]
+            if len(items) == len(orig):
+                return self._send_json(404, {"error": "schedule not found"})
             save_schedules(items)
             return self._send_json(200, {"deleted": scid})
 
@@ -5784,7 +6201,7 @@ class Handler(BaseHTTPRequestHandler):
             if cfg.get("active_preset_id") == pid:
                 updates["active_preset_id"] = ""
             saved = save_config(updates)
-            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+            return self._send_json(200, {"ok": True, "config": _redact_config(_config_with_effective_ctx(saved))})
 
         if path.startswith("/api/providers/"):
             pid = urllib.parse.unquote(path.split("/", 3)[3]).strip().lower()
@@ -5804,7 +6221,7 @@ class Handler(BaseHTTPRequestHandler):
                         "model": nprof.get("model") or "",
                     })
             saved = save_config(updates)
-            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+            return self._send_json(200, {"ok": True, "config": _redact_config(_config_with_effective_ctx(saved))})
 
         if path.startswith("/api/approvals/"):
             apid = path.split("/", 3)[3]
@@ -5841,20 +6258,41 @@ def main():
         import madrigal_cli
         rest = [a for a in sys.argv[1:] if a != "--cli"]
         return madrigal_cli.main(rest)
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    global AUTH_TOKEN
+    if not AUTH_TOKEN and os.environ.get("MADRIGAL_NO_AUTH") != "1":
+        import secrets as _sec
+        AUTH_TOKEN = _sec.token_urlsafe(32)
+        os.environ["MADRIGAL_AUTH_TOKEN"] = AUTH_TOKEN
+    import socket as _sock
+
+    class _ExclusiveHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = False
+        daemon_threads = True
+
+        def server_bind(self):
+            if os.name == "nt" and hasattr(_sock, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(_sock.SOL_SOCKET, _sock.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+    server = _ExclusiveHTTPServer((HOST, PORT), Handler)
     url = f"http://{HOST}:{PORT}"
+    launch_url = f"{url}/?token={AUTH_TOKEN}" if AUTH_TOKEN else url
     print("=" * 60)
     print("  Madrigal Multimodal Agent & Chat")
-    print(f"  UI:      {url}")
+    print(f"  UI:      {launch_url}")
     print(f"  Storage: {DATA_DIR}")
-    print(f"  Auth:    {'ENABLED (MADRIGAL_AUTH_TOKEN)' if AUTH_TOKEN else 'Local only (127.0.0.1)'}")
+    print(f"  Auth:    {'ENABLED (session token)' if AUTH_TOKEN else 'DISABLED (MADRIGAL_NO_AUTH=1)'}")
     print("=" * 60)
     if "--no-browser" not in sys.argv:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: webbrowser.open(launch_url)).start()
     threading.Thread(target=scheduler_loop, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        try:
+            MCP_MANAGER.close_all()
+        except Exception:
+            pass
         server.server_close()
 
 
