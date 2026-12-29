@@ -3088,6 +3088,8 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
 
     conn = None
     content_parts, reasoning_parts, tc_map, tps = [], [], {}, None
+    tc_order, tc_id_to_key = 0, {}
+    last_tc_key = None
     t_start = time.time()
     try:
         conn, resp = _do_request(payload)
@@ -3153,17 +3155,40 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
                     est_tps = round(((len(cur_c) + len(cur_r)) / 4.0) / dt, 1)
                 on_chunk(cur_c, cur_r, est_tps)
             for tc in delta.get("tool_calls") or []:
-                idx = tc.get("index", 0)
-                slot = tc_map.setdefault(idx, {"id": tc.get("id") or f"call_{uuid.uuid4().hex[:10]}", "type": "function", "function": {"name": "", "arguments": ""}})
-                if tc.get("id"):
-                    slot["id"] = tc["id"]
+                tc_id = tc.get("id")
+                raw_idx = tc.get("index")
+                fn = tc.get("function") or {}
+                fn_name = fn.get("name") or ""
+                # Gemini OpenAI-compat often emits index=0 (or omits index) for EVERY parallel tool call,
+                # giving each call a distinct id. Key slots by id first so parallel calls NEVER concatenate!
+                if tc_id:
+                    if tc_id in tc_id_to_key:
+                        key = tc_id_to_key[tc_id]
+                    else:
+                        key = tc_order
+                        tc_order += 1
+                        tc_id_to_key[tc_id] = key
+                elif raw_idx is not None and raw_idx in tc_map and not (fn_name and tc_map[raw_idx]["function"]["name"] and fn_name != tc_map[raw_idx]["function"]["name"]):
+                    key = raw_idx
+                elif last_tc_key is not None and raw_idx is None:
+                    key = last_tc_key
+                else:
+                    key = tc_order
+                    tc_order += 1
+                last_tc_key = key
+                slot = tc_map.setdefault(key, {"id": tc_id or f"call_{uuid.uuid4().hex[:10]}", "type": "function", "function": {"name": "", "arguments": ""}})
+                if tc_id:
+                    slot["id"] = tc_id
                 if tc.get("extra_content"):
                     slot["extra_content"] = tc["extra_content"]
                 if tc.get("thought_signature"):
                     slot["thought_signature"] = tc["thought_signature"]
-                fn = tc.get("function") or {}
-                if fn.get("name"):
-                    slot["function"]["name"] += fn["name"]
+                if fn_name:
+                    # Only set name once per slot when a complete name repeats (prevents find_filesfind_files)
+                    if not slot["function"]["name"]:
+                        slot["function"]["name"] = fn_name
+                    elif tc_id is None and fn_name not in slot["function"]["name"]:
+                        slot["function"]["name"] += fn_name
                 if fn.get("arguments"):
                     slot["function"]["arguments"] += fn["arguments"]
     except (OSError, http.client.HTTPException):
