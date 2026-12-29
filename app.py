@@ -2966,21 +2966,48 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
     port = parsed.port or (443 if is_https else 80)
     req_path = (parsed.path or "/v1/chat/completions") + (f"?{parsed.query}" if parsed.query else "")
 
+    temp_val = float(cfg.get("temperature", 0.6))
+    top_p_val = float(cfg.get("top_p", 0.95))
+    req_timeout = max(15, min(300, int(cfg.get("request_timeout", 90) or 90)))
     payload = {
         "model": cfg["model"],
         "messages": messages,
-        "temperature": float(cfg.get("temperature", 0.6)),
-        "top_p": float(cfg.get("top_p", 0.95)),
+        "temperature": temp_val,
+        "top_p": top_p_val,
         "max_tokens": _resolve_max_tokens(cfg, messages),
         "stream": True,
     }
+    # Optional advanced sampling controls
+    freq_pen = cfg.get("frequency_penalty")
+    if freq_pen not in (None, "", 0, 0.0):
+        payload["frequency_penalty"] = float(freq_pen)
+    pres_pen = cfg.get("presence_penalty")
+    if pres_pen not in (None, "", 0, 0.0):
+        payload["presence_penalty"] = float(pres_pen)
+    seed_val = cfg.get("seed")
+    if seed_val not in (None, ""):
+        try:
+            payload["seed"] = int(seed_val)
+        except Exception:
+            pass
+    stop_raw = (cfg.get("stop_sequences") or "").strip()
+    if stop_raw:
+        stops = [s.strip() for s in stop_raw.split(",") if s.strip()][:4]
+        if stops:
+            payload["stop"] = stops
+
     effort = (cfg.get("reasoning_effort") or "medium").strip().lower()
     if _is_llama_server(cfg):
-        payload["top_k"] = 40
-        payload["min_p"] = 0.05
-        payload["presence_penalty"] = 0.0
+        payload["top_k"] = int(cfg.get("top_k", 40) or 40)
+        payload["min_p"] = float(cfg.get("min_p", 0.05) if cfg.get("min_p") not in (None, "") else 0.05)
+        payload["presence_penalty"] = float(pres_pen or 0.0)
         payload["chat_template_kwargs"] = {"enable_thinking": (effort != "off") and (not bool(cfg.get("_disable_thinking")))}
     else:
+        if cfg.get("top_k") not in (None, "", 0):
+            try:
+                payload["top_k"] = int(cfg.get("top_k"))
+            except Exception:
+                pass
         if effort in ("low", "medium", "high"):
             payload["reasoning_effort"] = effort
     if tools_list:
@@ -2994,7 +3021,7 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
             "Content-Length": str(len(b)),
             "Connection": "close",
         })
-        c = http.client.HTTPSConnection(host, port, timeout=90, context=get_ssl_context()) if is_https else http.client.HTTPConnection(host, port, timeout=90)
+        c = http.client.HTTPSConnection(host, port, timeout=req_timeout, context=get_ssl_context()) if is_https else http.client.HTTPConnection(host, port, timeout=req_timeout)
         if on_conn:
             on_conn(c)
         if cancel_event.is_set():
@@ -3002,10 +3029,10 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
             return None, None
         c.request("POST", req_path, body=b, headers=hdrs)
         if c.sock is not None:
-            wait_deadline = time.time() + 90.0
+            wait_deadline = time.time() + float(req_timeout)
             while not cancel_event.is_set():
                 if time.time() > wait_deadline:
-                    raise TimeoutError("LLM response timed out after 90s")
+                    raise TimeoutError(f"LLM response timed out after {req_timeout}s")
                 try:
                     ready, _, _ = select.select([c.sock], [], [], 0.25)
                 except (OSError, ValueError):
@@ -3028,9 +3055,9 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
             return "", "", [], None
         if resp.status == 400:
             err_body = resp.read().decode("utf-8", errors="replace")
-            if not _is_context_limit_error(err_body) and any(k in err_body.lower() for k in ("chat_template_kwargs", "top_k", "min_p", "presence_penalty", "reasoning_effort", "reasoning", "unknown", "extra_body")):
+            if not _is_context_limit_error(err_body) and any(k in err_body.lower() for k in ("chat_template_kwargs", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "reasoning_effort", "reasoning", "unknown", "extra_body")):
                 _close_conn(conn)
-                for k in ("top_k", "min_p", "presence_penalty", "chat_template_kwargs", "reasoning_effort", "reasoning"):
+                for k in ("top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "chat_template_kwargs", "reasoning_effort", "reasoning"):
                     payload.pop(k, None)
                 conn, resp = _do_request(payload)
                 if conn is None or resp is None:

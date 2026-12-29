@@ -2058,35 +2058,47 @@
         <!-- ADVANCED -->
         <section class="set-pane" data-set-pane="advanced">
           <div>
-            <h4 class="set-pane-h">Advanced</h4>
-            <p class="set-pane-sub">Fine-tune sampling parameters, system instructions, and raw configuration.</p>
+            <h4 class="set-pane-h">Advanced Model Control</h4>
+            <p class="set-pane-sub">Full sampling, determinism, stop sequences, timeout, and system instructions (auto-stripped if a provider rejects a field).</p>
           </div>
           <div class="set-card">
-            <div class="row">
-              <div class="field" style="margin:0;">
-                <label>Temperature <span id="sTempVal" style="color:#93c5fd;margin-left:4px;">0.6</span></label>
-                <input id="sTemp" type="number" step="0.05" min="0" max="2" />
-              </div>
-              <div class="field" style="margin:0;">
-                <label>Top-P</label>
-                <input id="sTopP" type="number" step="0.05" min="0" max="1" placeholder="0.95" />
-              </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="set-label">Sampling</span>
+              <span id="sTempVal" style="font-size:11.5px;color:var(--accent);font-variant-numeric:tabular-nums;">temp 0.6</span>
             </div>
-            <div class="set-desc">Lower temperature (0.0–0.3) = more deterministic &amp; precise. Higher (0.7–1.2) = more creative.</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+              <div class="field" style="margin:0;"><label>Temperature (0–2)</label><input class="clean-input" id="sTemp" type="number" step="0.05" min="0" max="2" /></div>
+              <div class="field" style="margin:0;"><label>Top-P (0–1)</label><input class="clean-input" id="sTopP" type="number" step="0.05" min="0" max="1" placeholder="0.95" /></div>
+              <div class="field" style="margin:0;"><label>Top-K</label><input class="clean-input" id="sTopK" type="number" min="0" max="200" placeholder="40" /></div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+              <div class="field" style="margin:0;"><label>Min-P (0–1)</label><input class="clean-input" id="sMinP" type="number" step="0.01" min="0" max="1" placeholder="0.05" /></div>
+              <div class="field" style="margin:0;"><label>Frequency Penalty</label><input class="clean-input" id="sFreqPen" type="number" step="0.1" min="-2" max="2" placeholder="0.0" /></div>
+              <div class="field" style="margin:0;"><label>Presence Penalty</label><input class="clean-input" id="sPresPen" type="number" step="0.1" min="-2" max="2" placeholder="0.0" /></div>
+            </div>
           </div>
           <div class="set-card">
-            <div class="field" style="margin:0;">
-              <label>System Prompt</label>
-              <textarea id="sSysPrompt" style="min-height:150px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.45;"></textarea>
+            <div class="set-label">Determinism &amp; Request Limits</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+              <div class="field" style="margin:0;"><label>Seed (optional)</label><input class="clean-input" id="sSeed" type="number" placeholder="Random" /></div>
+              <div class="field" style="margin:0;"><label>Stop Sequences</label><input class="clean-input" id="sStopSeq" placeholder="e.g. END,###" /></div>
+              <div class="field" style="margin:0;"><label>Timeout (sec)</label><input class="clean-input" id="sReqTimeout" type="number" min="15" max="300" placeholder="90" /></div>
             </div>
+          </div>
+          <div class="set-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label for="sSysPrompt" class="set-label" style="margin:0;">System Prompt</label>
+              <span id="sSysTokEst" style="font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;">—</span>
+            </div>
+            <textarea class="clean-input" id="sSysPrompt" style="min-height:140px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.5;resize:vertical;padding:9px 10px;"></textarea>
           </div>
           <div class="set-card">
             <div class="set-card-row">
               <div>
                 <div class="set-label">Raw Config Inspection</div>
-                <div class="set-desc">Copy current configuration JSON (excluding API keys) for debugging or backup.</div>
+                <div class="set-desc">Copy current configuration JSON (API keys masked) for debugging or backup.</div>
               </div>
-              <button type="button" class="btn" id="copyCfgBtn" style="font-size:11.5px;padding:5px 10px;">Copy Config JSON</button>
+              <button type="button" class="clean-act primary" id="copyCfgBtn" style="padding:5px 11px;">Copy Config JSON</button>
             </div>
           </div>
         </section>
@@ -4584,7 +4596,8 @@
   });
   $("setCloseX").onclick = () => $("modalBg").classList.remove("open");
   $("openLocalTermBtn").onclick = () => { $("modalBg").classList.remove("open"); openTermModal(); };
-  $("sTemp").addEventListener("input", () => { $("sTempVal").textContent = $("sTemp").value || "0.6"; });
+  $("sTemp").addEventListener("input", () => { $("sTempVal").textContent = `temp ${$("sTemp").value || "0.6"}`; });
+  $("sSysPrompt").addEventListener("input", () => { $("sSysTokEst").textContent = `~${Math.round(($("sSysPrompt").value || "").length / 4)} tok`; });
   $("copyCfgBtn").onclick = async () => {
     const safe = Object.assign({}, cfg, { api_key: cfg.api_key ? "***" : "" });
     if (safe.provider_profiles) {
@@ -4605,8 +4618,16 @@
     $("sApiKey").value = cfg.api_key || "";
     $("sModel").value = cfg.model || "";
     $("sTemp").value = cfg.temperature ?? 0.6;
-    $("sTempVal").textContent = String(cfg.temperature ?? 0.6);
+    $("sTempVal").textContent = `temp ${cfg.temperature ?? 0.6}`;
     $("sTopP").value = cfg.top_p ?? 0.95;
+    $("sTopK").value = cfg.top_k ?? "";
+    $("sMinP").value = cfg.min_p ?? "";
+    $("sFreqPen").value = cfg.frequency_penalty ?? "";
+    $("sPresPen").value = cfg.presence_penalty ?? "";
+    $("sSeed").value = cfg.seed ?? "";
+    $("sStopSeq").value = cfg.stop_sequences || "";
+    $("sReqTimeout").value = cfg.request_timeout ?? 90;
+    $("sSysTokEst").textContent = `~${Math.round((cfg.system_prompt || "").length / 4)} tok`;
     $("sEffort").value = cfg.reasoning_effort || "medium";
     const isMaxManual = cfg.max_tokens_mode === "manual";
     $("sMaxTokens").value = isMaxManual ? (cfg.max_tokens || "") : "";
@@ -4648,6 +4669,13 @@
       provider_profiles: draftProfiles,
       temperature: Number($("sTemp").value),
       top_p: Number($("sTopP").value || 0.95),
+      top_k: $("sTopK").value === "" ? "" : Number($("sTopK").value),
+      min_p: $("sMinP").value === "" ? "" : Number($("sMinP").value),
+      frequency_penalty: $("sFreqPen").value === "" ? 0 : Number($("sFreqPen").value),
+      presence_penalty: $("sPresPen").value === "" ? 0 : Number($("sPresPen").value),
+      seed: $("sSeed").value === "" ? "" : Number($("sSeed").value),
+      stop_sequences: $("sStopSeq").value.trim(),
+      request_timeout: Number($("sReqTimeout").value || 90),
       reasoning_effort: $("sEffort").value,
       max_tokens_mode: manualMaxTok >= 256 ? "manual" : "auto",
       max_steps: Number($("sMaxSteps").value),
