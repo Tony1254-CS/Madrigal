@@ -1099,8 +1099,14 @@ def load_config():
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 cfg.update(json.load(f))
-        except Exception:
-            pass
+        except Exception as exc:
+            # Never silently overwrite a corrupt config.json — preserve a timestamped backup first.
+            bak = f"{CONFIG_PATH}.corrupt.{int(time.time())}"
+            try:
+                shutil.copy2(CONFIG_PATH, bak)
+                print(f"[WARN] Corrupt config.json backed up to {bak}: {exc}", file=sys.stderr)
+            except Exception:
+                print(f"[WARN] Failed to read config.json ({exc}); backup failed.", file=sys.stderr)
     return cfg
 
 
@@ -1134,7 +1140,14 @@ def _atomic_write_text(path, text, encoding="utf-8"):
                 os.fsync(f.fileno())
             except OSError:
                 pass
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (2 ** attempt))
     except Exception:
         try:
             if os.path.exists(tmp):
@@ -1311,7 +1324,68 @@ def remember_workdir(path):
 
 
 def safe_id(val):
-    return bool(re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", val or "")) and ".." not in (val or "")
+    return bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,98}[a-zA-Z0-9]|[a-zA-Z0-9]", val or "")) and ".." not in (val or "")
+
+
+_SESSIONS_INDEX_PATH = os.path.join(DATA_DIR, "sessions_index.json")
+_SESSIONS_INDEX_CACHE = {"items": None}
+
+
+def _session_meta(d, sid):
+    return {
+        "id": sid,
+        "title": d.get("title", "Untitled"),
+        "mode": d.get("mode", "agent"),
+        "pinned": bool(d.get("pinned", False)),
+        "workdir": d.get("workdir", BASE_DIR),
+        "updated_at": d.get("updated_at", ""),
+        "msg_count": len(d.get("messages", [])),
+    }
+
+
+def _load_sessions_index_unlocked():
+    if _SESSIONS_INDEX_CACHE["items"] is not None:
+        return _SESSIONS_INDEX_CACHE["items"]
+    if os.path.isfile(_SESSIONS_INDEX_PATH):
+        try:
+            with open(_SESSIONS_INDEX_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _SESSIONS_INDEX_CACHE["items"] = data
+                return data
+        except Exception:
+            pass
+    # Build index once from existing session files
+    idx = {}
+    if os.path.isdir(SESSIONS_DIR):
+        for fn in os.listdir(SESSIONS_DIR):
+            if not fn.endswith(".json"):
+                continue
+            p = os.path.join(SESSIONS_DIR, fn)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                sid = d.get("id", fn[:-5])
+                idx[sid] = _session_meta(d, sid)
+            except Exception:
+                continue
+    _SESSIONS_INDEX_CACHE["items"] = idx
+    try:
+        _atomic_write_json(_SESSIONS_INDEX_PATH, idx, indent=0)
+    except Exception:
+        pass
+    return idx
+
+
+def _update_sessions_index_unlocked(session):
+    idx = _load_sessions_index_unlocked()
+    sid = session.get("id")
+    if sid:
+        idx[sid] = _session_meta(session, sid)
+        try:
+            _atomic_write_json(_SESSIONS_INDEX_PATH, idx, indent=0)
+        except Exception:
+            pass
 
 
 def session_path(sid):
@@ -1334,6 +1408,7 @@ def save_session(session):
     with LOCK:
         p = session_path(session["id"])
         _atomic_write_json(p, session, indent=2)
+        _update_sessions_index_unlocked(session)
 
 
 def list_sessions(query=""):
@@ -1341,6 +1416,15 @@ def list_sessions(query=""):
     items = []
     with JOBS_LOCK:
         running_ids = {k for k, v in JOBS.items() if v.get("status") == "running"}
+    if not q:
+        with LOCK:
+            idx = dict(_load_sessions_index_unlocked())
+        for sid, meta in idx.items():
+            row = dict(meta)
+            row["running"] = sid in running_ids
+            items.append(row)
+        items.sort(key=lambda x: (1 if x.get("pinned") else 0, x.get("updated_at", "")), reverse=True)
+        return items
     for fn in os.listdir(SESSIONS_DIR):
         if not fn.endswith(".json"):
             continue
@@ -1348,21 +1432,13 @@ def list_sessions(query=""):
         try:
             with open(p, "r", encoding="utf-8") as f:
                 d = json.load(f)
-            if q:
-                hay = (d.get("title", "") + " " + " ".join(str(m.get("content", "")) for m in d.get("messages", []))).lower()
-                if q not in hay:
-                    continue
+            hay = (d.get("title", "") + " " + " ".join(str(m.get("content", "")) for m in d.get("messages", []))).lower()
+            if q not in hay:
+                continue
             sid = d.get("id", fn[:-5])
-            items.append({
-                "id": sid,
-                "title": d.get("title", "Untitled"),
-                "mode": d.get("mode", "agent"),
-                "pinned": bool(d.get("pinned", False)),
-                "running": sid in running_ids,
-                "workdir": d.get("workdir", BASE_DIR),
-                "updated_at": d.get("updated_at", ""),
-                "msg_count": len(d.get("messages", [])),
-            })
+            row = _session_meta(d, sid)
+            row["running"] = sid in running_ids
+            items.append(row)
         except Exception:
             continue
     items.sort(key=lambda x: (1 if x.get("pinned") else 0, x.get("updated_at", "")), reverse=True)
@@ -1616,8 +1692,31 @@ def _is_within_workdir(target_path, workdir):
         return False
 
 
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def resolve_path(p, workdir):
-    return p if os.path.isabs(p) else os.path.normpath(os.path.join(workdir, p))
+    raw = str(p or "").strip()
+    if not raw:
+        return os.path.normpath(workdir)
+    if os.name == "nt":
+        # Block UNC paths (NTLM leak risk)
+        if raw.startswith(("\\\\", "//")):
+            raise ValueError(f"UNC paths are blocked: {raw!r}")
+        # Block NTFS Alternate Data Streams outside a drive letter prefix
+        rest = raw[2:] if re.match(r"^[A-Za-z]:", raw) else raw
+        if ":" in rest:
+            raise ValueError(f"NTFS alternate data streams are blocked: {raw!r}")
+        # Block Windows reserved device names
+        for seg in re.split(r"[\\/]+", raw):
+            stem = seg.split(".", 1)[0].strip().upper()
+            if stem in _WIN_RESERVED_NAMES:
+                raise ValueError(f"Reserved Windows device name blocked: {seg!r}")
+    return raw if os.path.isabs(raw) else os.path.normpath(os.path.join(workdir, raw))
 
 
 def save_checkpoint(sid, file_path):
@@ -2007,8 +2106,13 @@ def _colab_is_online(cfg, timeout=3):
     return bool(_check_provider_health(cfg, timeout=timeout).get("online"))
 
 
+_RUNNING_SCHEDULES = set()
+_RUNNING_SCHEDULES_LOCK = threading.Lock()
+_SCHED_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="madrigal-sched")
+
+
 def scheduler_loop():
-    """Background daemon that fires scheduled autonomous tasks even with browser closed (skips while Colab is offline)."""
+    """Background daemon that fires scheduled autonomous tasks with overlap guard and bounded worker pool."""
     while True:
         time.sleep(15)
         try:
@@ -2021,6 +2125,11 @@ def scheduler_loop():
                 continue
             changed = False
             for sc in due:
+                scid = sc.get("id") or sc.get("name") or ""
+                with _RUNNING_SCHEDULES_LOCK:
+                    if scid in _RUNNING_SCHEDULES:
+                        continue
+                    _RUNNING_SCHEDULES.add(scid)
                 sc["last_run"] = now
                 sc["next_run"] = now + max(1, int(sc.get("every_minutes", 60))) * 60
                 changed = True
@@ -2035,11 +2144,19 @@ def scheduler_loop():
                     "messages": [{"role": "user", "content": sc["prompt"], "attachments": [], "images": [], "ts": datetime.datetime.now().isoformat()}],
                 }
                 save_session(session)
-                threading.Thread(target=run_job, args=(sid, sc.get("mode", "agent"), sc.get("workdir") or BASE_DIR), daemon=True).start()
+
+                def _run_sched(_sid=sid, _mode=sc.get("mode", "agent"), _wd=sc.get("workdir") or BASE_DIR, _scid=scid):
+                    try:
+                        run_job(_sid, _mode, _wd)
+                    finally:
+                        with _RUNNING_SCHEDULES_LOCK:
+                            _RUNNING_SCHEDULES.discard(_scid)
+
+                _SCHED_POOL.submit(_run_sched)
             if changed:
                 save_schedules(items)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] scheduler_loop error: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def load_project_memory(workdir):
@@ -4942,6 +5059,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, fmt, *args):
         pass
 
@@ -4950,6 +5069,8 @@ class Handler(BaseHTTPRequestHandler):
         return re.sub(r"[^a-zA-Z0-9._~-]", "", tok)
 
     def _is_https_request(self):
+        if os.environ.get("MADRIGAL_TRUST_PROXY") != "1":
+            return False
         xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return xfp == "https"
 
@@ -5011,7 +5132,7 @@ class Handler(BaseHTTPRequestHandler):
                 "font-src 'self' data: https://fonts.gstatic.com; "
                 "img-src 'self' data: blob: https:; "
                 "connect-src 'self'; "
-                "frame-src 'self' blob: data:; "
+                "frame-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; "
                 "object-src 'none'; "
                 "base-uri 'none'; "
                 "form-action 'self'; "
@@ -5073,14 +5194,17 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             pass
 
-    def _read_json(self):
+    def _read_json(self, max_bytes=512 * 1024):
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            raise ValueError("Chunked transfer encoding not supported (411)")
         raw_len = (self.headers.get("Content-Length") or "0").strip()
         try:
             n = int(raw_len)
         except ValueError:
             raise ValueError("Invalid Content-Length header")
-        if n < 0 or n > MAX_UPLOAD_BYTES:
-            raise ValueError("Payload size out of bounds (0..30 MB)")
+        if n < 0 or n > max_bytes:
+            raise ValueError(f"Payload size out of bounds (0..{max_bytes} bytes)")
         return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
 
     def do_GET(self):
@@ -5168,20 +5292,21 @@ class Handler(BaseHTTPRequestHandler):
             fp = os.path.join(UPLOADS_DIR, fn)
             if not os.path.isfile(fp):
                 return self._send_json(404, {"error": "not found"})
-            with open(fp, "rb") as f:
-                body = f.read()
             ext = os.path.splitext(fn)[1].lower()
-            dangerous_exts = {".html", ".htm", ".xhtml", ".svg", ".xml", ".js", ".mjs", ".cjs"}
-            ctype = "application/octet-stream" if ext in dangerous_exts else (mimetypes.guess_type(fp)[0] or "application/octet-stream")
+            safe_inline_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".txt", ".mp3", ".wav", ".mp4", ".webm"}
+            is_safe_inline = ext in safe_inline_exts
+            ctype = (mimetypes.guess_type(fp)[0] or "application/octet-stream") if is_safe_inline else "application/octet-stream"
             try:
+                fsize = os.path.getsize(fp)
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self._send_security_headers()
-                if ext in dangerous_exts:
+                if not is_safe_inline:
                     self.send_header("Content-Disposition", f'attachment; filename="{os.path.basename(fn)}"')
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(fsize))
                 self.end_headers()
-                self.wfile.write(body)
+                with open(fp, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, length=65536)
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 pass
             return
@@ -5539,6 +5664,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(401, {"error": "unauthorized"})
         if not self._origin_ok():
             return self._send_json(403, {"error": "forbidden origin"})
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            return self._send_json(411, {"error": "chunked transfer encoding not supported"})
         path = urllib.parse.urlparse(self.path).path
 
         if path == "/api/memory":
@@ -6000,7 +6127,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/upload":
             try:
-                body = self._read_json()
+                body = self._read_json(max_bytes=MAX_UPLOAD_BYTES)
                 orig_name = os.path.basename(body.get("filename") or "file.bin")
                 mime = body.get("mime") or mimetypes.guess_type(orig_name)[0] or "application/octet-stream"
                 import binascii as _binascii
@@ -6249,6 +6376,14 @@ class Handler(BaseHTTPRequestHandler):
                     del JOBS[sid]
             p = session_path(sid)
             if os.path.exists(p): os.remove(p)
+            with LOCK:
+                idx = _load_sessions_index_unlocked()
+                if sid in idx:
+                    idx.pop(sid, None)
+                    try:
+                        _atomic_write_json(_SESSIONS_INDEX_PATH, idx, indent=0)
+                    except Exception:
+                        pass
             return self._send_json(200, {"deleted": sid})
         return self._send_json(404, {"error": "not found"})
 
@@ -6268,6 +6403,11 @@ def main():
     class _ExclusiveHTTPServer(ThreadingHTTPServer):
         allow_reuse_address = False
         daemon_threads = True
+        request_queue_size = 32
+        _pool = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="madrigal-http")
+
+        def process_request(self, request, client_address):
+            self._pool.submit(self.process_request_thread, request, client_address)
 
         def server_bind(self):
             if os.name == "nt" and hasattr(_sock, "SO_EXCLUSIVEADDRUSE"):

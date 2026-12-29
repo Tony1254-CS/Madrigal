@@ -5,6 +5,7 @@ Reuses ../app.py and ../ui.html directly without opening a browser tab.
 Hardened with exclusive localhost binding, per-launch auth token, and zero-sleep startup.
 """
 
+import concurrent.futures
 import os
 import secrets
 import socket
@@ -39,9 +40,14 @@ import app as madrigal_app  # noqa: E402
 
 
 class ExclusiveHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer bound exclusively to loopback (prevents Windows port hijacking)."""
+    """ThreadingHTTPServer bound exclusively to loopback with a bounded worker pool."""
     allow_reuse_address = False
     daemon_threads = True
+    request_queue_size = 32
+    _pool = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="madrigal-http")
+
+    def process_request(self, request, client_address):
+        self._pool.submit(self.process_request_thread, request, client_address)
 
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
