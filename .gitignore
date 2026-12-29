@@ -21,3 +21,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *.log
+
+# Windows desktop build artifacts
+windows_app/build/
+windows_app/dist/
+windows_app/*.spec

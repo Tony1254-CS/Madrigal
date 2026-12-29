@@ -1211,14 +1211,14 @@
       </div>
     </header>
 
-    <div class="ws-bar" id="wsBar">
+    <div class="ws-bar" id="wsBar" style="display:none !important;">
       <svg class="ic" style="color:var(--dim);" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
       <input class="ws-input" id="workdirInput" placeholder="D:\project" />
       <button class="btn btn-ghost" id="browseWorkdirBtn" style="padding:3px 7px;font-size:11px;">Browse</button>
     </div>
 
     <div class="offline-bar" id="offlineBar">
-      <span>Colab offline <small id="offlineHint"></small></span>
+      <span>Provider offline <small id="offlineHint"></small></span>
       <button class="btn btn-ghost" id="offlineFixBtn" style="padding:2px 8px;font-size:11px;color:#fca5a5;border:1px solid rgba(240,109,109,0.35);">Update URL</button>
     </div>
 
@@ -1286,8 +1286,15 @@
             </button>
             <span class="model-tag" id="personaTag" title="Click to switch persona (default / ctf / coder / critic)">default</span>
             <button class="btn btn-ghost" id="modelSwitchBtn" title="Switch model or provider (/model)" style="padding:2px 8px;font-size:11px;border-radius:6px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--border,rgba(255,255,255,0.12));">model ▾</button>
-            <button class="btn btn-ghost" id="effortBtn" title="Reasoning effort (click to cycle: low / medium / high)" style="padding:2px 7px;font-size:11px;border-radius:6px;white-space:nowrap;border:1px solid var(--border,rgba(255,255,255,0.12));">⚡ med</button>
-            <button class="btn btn-ghost" id="convertModeBtn" title="Convert current session between Agent and Chat mode" style="display:none;padding:2px 7px;font-size:11px;border-radius:6px;">→ Chat</button>
+            <span style="position:relative;display:inline-flex;align-items:center;">
+              <button type="button" class="btn btn-ghost" id="effortBtn" title="Reasoning effort" style="padding:2px 7px;font-size:11px;border-radius:6px;white-space:nowrap;">⚡ med ▾</button>
+              <div id="effortPopover" style="display:none;position:absolute;bottom:28px;left:0;min-width:130px;background:var(--surface);border:1px solid var(--border-2);border-radius:10px;padding:4px;box-shadow:0 12px 32px rgba(0,0,0,0.45);z-index:60;flex-direction:column;gap:1px;">
+                <button type="button" class="menu-item" data-eff="low" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>Low</span><small data-eff-chk="low"></small></button>
+                <button type="button" class="menu-item" data-eff="medium" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>Medium</span><small data-eff-chk="medium"></small></button>
+                <button type="button" class="menu-item" data-eff="high" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>High</span><small data-eff-chk="high"></small></button>
+              </div>
+            </span>
+            <button class="btn btn-ghost" id="convertModeBtn" style="display:none !important;"></button>
             <span class="ctx-meter" id="ctxMeter" title="Approximate context usage (64k window)"></span>
           </div>
           <div class="comp-right">
@@ -3665,23 +3672,47 @@
     const e = (cfg.reasoning_effort || "medium").toLowerCase();
     const label = e === "high" ? "high" : (e === "low" ? "low" : "med");
     const color = e === "high" ? "#c084fc" : (e === "low" ? "#4ade80" : "#60a5fa");
-    b.textContent = `⚡ ${label}`;
+    b.textContent = `⚡ ${label} ▾`;
     b.style.color = color;
-    b.title = `Reasoning effort: ${e} (click to cycle low / medium / high)`;
+    b.title = `Reasoning effort: ${e}`;
+    document.querySelectorAll("[data-eff-chk]").forEach(s => { s.textContent = s.dataset.effChk === e ? "✓" : ""; });
+    document.querySelectorAll("#effortPopover [data-eff]").forEach(it => { it.style.background = it.dataset.eff === e ? "var(--surface-2)" : ""; });
+    if ($("sEffort")) $("sEffort").value = e;
   }
 
-  $("effortBtn").onclick = async () => {
-    const order = ["low", "medium", "high"];
-    const cur = (cfg.reasoning_effort || "medium").toLowerCase();
-    const next = order[(order.indexOf(cur) + 1) % order.length];
-    cfg = await api("/api/config", {
-      method: "POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ reasoning_effort: next }),
-    });
+  function closeEffortPopover() {
+    const p = $("effortPopover");
+    if (p) p.style.display = "none";
+  }
+
+  $("effortBtn").onclick = (e) => {
+    e.stopPropagation();
+    closeFolderPopover();
+    closePermPopover();
+    const p = $("effortPopover");
+    if (!p) return;
     syncEffortBtn();
-    $("statusLine").textContent = `Reasoning effort: ${next}`;
+    p.style.display = p.style.display === "flex" ? "none" : "flex";
   };
+
+  document.querySelectorAll("#effortPopover [data-eff]").forEach(it => {
+    it.onclick = async () => {
+      const next = it.dataset.eff;
+      closeEffortPopover();
+      cfg = await api("/api/config", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ reasoning_effort: next }),
+      });
+      syncEffortBtn();
+      $("statusLine").textContent = `Reasoning effort: ${next}`;
+    };
+  });
+
+  document.addEventListener("click", (e) => {
+    const ep = $("effortPopover");
+    if (ep && ep.style.display === "flex" && !ep.contains(e.target) && e.target !== $("effortBtn")) closeEffortPopover();
+  });
 
   function syncModelBtn() {
     syncEffortBtn();

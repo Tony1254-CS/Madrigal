@@ -1179,17 +1179,53 @@ def image_to_data_url(filename):
         return f"data:{mime};base64,{base64.b64encode(f.read()).decode('ascii')}"
 
 
+_NATIVE_FOLDER_PICKER = None
+
+
 def pick_folder_dialog(initial_dir=""):
+    if callable(_NATIVE_FOLDER_PICKER):
+        try:
+            picked = _NATIVE_FOLDER_PICKER(initial_dir or BASE_DIR)
+            if picked is not None:
+                return str(picked).strip()
+        except Exception:
+            pass
     init = (initial_dir or BASE_DIR).replace("'", "''")
+    # Modern Windows 10/11 IFileOpenDialog folder picker via COM (zero legacy Win95 tree dialog, no black console)
     ps = (
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        "$d.Description = 'Select Project Folder'; "
-        f"$d.SelectedPath = '{init}'; $d.ShowNewFolderButton = $true; "
-        "$f = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; "
-        "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+        "Add-Type -TypeDefinition @'\n"
+        "using System; using System.Runtime.InteropServices;\n"
+        "[ComImport, Guid(\"DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7\")] class FileOpenDialogRCW {}\n"
+        "[ComImport, Guid(\"42f85136-db7e-439c-85f1-e4075d135fc8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+        "interface IFileDialog {\n"
+        "  [PreserveSig] int Show(IntPtr parent);\n"
+        "  void SetFileTypes(); void SetFileTypeIndex(); void GetFileTypeIndex(); void Advise(); void Unadvise();\n"
+        "  void SetOptions(uint fos); void GetOptions(out uint fos); void SetDefaultFolder(); void SetFolder([MarshalAs(UnmanagedType.Interface)] IShellItem psi);\n"
+        "  void GetFolder(); void GetCurrentSelection(); void SetFileName(); void GetFileName(); void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string t);\n"
+        "  void SetOkButtonLabel(); void SetFileNameLabel(); void GetResult([MarshalAs(UnmanagedType.Interface)] out IShellItem ppsi);\n"
+        "}\n"
+        "[ComImport, Guid(\"43826D1E-E718-42EE-BC55-A1E261C37BFE\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+        "interface IShellItem { void BindToHandler(); void GetParent(); void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name); }\n"
+        "public static class ModernFolder {\n"
+        "  [DllImport(\"shell32.dll\", CharSet = CharSet.Unicode, PreserveSig = false)]\n"
+        "  static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem item);\n"
+        "  public static string Pick(string initial) {\n"
+        "    var dlg = (IFileDialog)new FileOpenDialogRCW();\n"
+        "    dlg.SetOptions(0x20 | 0x40); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM\n"
+        "    dlg.SetTitle(\"Select Project Folder\");\n"
+        "    try { if (!string.IsNullOrEmpty(initial) && System.IO.Directory.Exists(initial)) { Guid g = new Guid(\"43826D1E-E718-42EE-BC55-A1E261C37BFE\"); IShellItem si; SHCreateItemFromParsingName(initial, IntPtr.Zero, ref g, out si); dlg.SetFolder(si); } } catch {}\n"
+        "    if (dlg.Show(IntPtr.Zero) == 0) { IShellItem res; dlg.GetResult(out res); string p; res.GetDisplayName(0x80058000, out p); return p ?? \"\"; }\n"
+        "    return \"\";\n"
+        "  }\n"
+        "}\n"
+        "'@; "
+        f"Write-Output ([ModernFolder]::Pick('{init}'))"
     )
-    res = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, timeout=180)
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps],
+        capture_output=True, text=True, timeout=180, creationflags=cflags,
+    )
     return (res.stdout or "").strip()
 
 
@@ -3046,6 +3082,10 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
         r = c.getresponse()
         return c, r
 
+    preset_needs_key = any(p["id"] == (cfg.get("provider") or "").lower() and p.get("needs_key") for p in PROVIDER_PRESETS)
+    if preset_needs_key and not (cfg.get("api_key") or "").strip():
+        raise LLMHTTPError(401, f"No API key configured for '{cfg.get('provider')}'. Open Settings → Providers to connect it.")
+
     conn = None
     content_parts, reasoning_parts, tc_map, tps = [], [], {}, None
     t_start = time.time()
@@ -3117,6 +3157,10 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
                 slot = tc_map.setdefault(idx, {"id": tc.get("id") or f"call_{uuid.uuid4().hex[:10]}", "type": "function", "function": {"name": "", "arguments": ""}})
                 if tc.get("id"):
                     slot["id"] = tc["id"]
+                if tc.get("extra_content"):
+                    slot["extra_content"] = tc["extra_content"]
+                if tc.get("thought_signature"):
+                    slot["thought_signature"] = tc["thought_signature"]
                 fn = tc.get("function") or {}
                 if fn.get("name"):
                     slot["function"]["name"] += fn["name"]
