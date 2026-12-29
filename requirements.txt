@@ -1,0 +1,11 @@
+# Core desktop runtime
+pywebview>=5.0
+Pillow>=10.0
+certifi>=2024.0
+
+# Optional features (install what you need)
+# playwright>=1.45        # External browser automation (uses system Edge/Chrome or `playwright install chromium`)
+# faster-whisper>=1.0     # Offline voice transcription
+# pymupdf>=1.24           # PDF text & page-image extraction
+# ruff>=0.6               # Python lint diagnostics after edits
+# mypy>=1.11              # Python type diagnostics after edits

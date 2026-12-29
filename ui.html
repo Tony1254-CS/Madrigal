@@ -2155,7 +2155,7 @@
           <div class="set-card">
             <div class="field" style="margin:0;">
               <label>Default Working Directory</label>
-              <input id="sDefaultWorkdir" placeholder="D:\colab" />
+              <input id="sDefaultWorkdir" placeholder="Choose your project folder" />
             </div>
           </div>
           <div class="set-card">
@@ -5405,7 +5405,7 @@
     $("sAutoSkills").checked = cfg.auto_skills !== false;
     $("sSwarmDefault").checked = !!cfg.swarm_default;
     $("sNotifySound").checked = !!cfg.notify_sound;
-    $("sDefaultWorkdir").value = cfg.default_workdir || "D:\\colab";
+    $("sDefaultWorkdir").value = cfg.default_workdir || "";
     $("sWhisperModel").value = cfg.whisper_model || "base";
     const isManual = cfg.context_limit_mode === "manual";
     $("sCtxLimit").value = isManual ? (cfg.context_limit || "") : "";
@@ -5450,7 +5450,7 @@
       auto_skills: $("sAutoSkills").checked,
       swarm_default: $("sSwarmDefault").checked,
       notify_sound: $("sNotifySound").checked,
-      default_workdir: $("sDefaultWorkdir").value.trim() || "D:\\colab",
+      default_workdir: $("sDefaultWorkdir").value.trim(),
       whisper_model: $("sWhisperModel").value,
       context_limit_mode: manualCtx >= 2048 ? "manual" : "auto",
       system_prompt: $("sSysPrompt").value,
@@ -5512,7 +5512,7 @@
   };
   if ($("settingsBtn")) $("settingsBtn").addEventListener("click", () => setTimeout(refreshStorageStats, 80));
 
-  (async () => { await loadProviderPresets(); cfg = await api("/api/config"); syncModelBtn(); syncPermBtn(); $("workdirInput").value = cfg.default_workdir || "D:\\colab"; await switchMode(mode); checkHealth(); })();
+  (async () => { await loadProviderPresets(); cfg = await api("/api/config"); syncModelBtn(); syncPermBtn(); $("workdirInput").value = cfg.default_workdir || ""; await switchMode(mode); checkHealth(); })();
 })();
 </script>
 </body>
