@@ -549,7 +549,8 @@ TOOLS = [
     {"type": "function", "function": {"name": "find_files", "description": "Recursively find files by name substring or glob pattern.", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "move_file", "description": "Move or rename a file or directory.", "parameters": {"type": "object", "properties": {"src": {"type": "string"}, "dst": {"type": "string"}}, "required": ["src", "dst"]}}},
     {"type": "function", "function": {"name": "delete_file", "description": "Delete a single file inside the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
-    {"type": "function", "function": {"name": "run_command", "description": "Run a shell command in the workspace and return exit code, stdout, stderr.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
+    {"type": "function", "function": {"name": "run_command", "description": "Run a shell command in the workspace and return exit code, stdout, stderr. Set background=true for dev servers or watchers (npm run dev, vite, python app.py) so it returns immediately with PID and initial logs instead of hanging until timeout.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}, "background": {"type": "boolean", "description": "Run detached in the background (for servers/watchers)"}, "timeout": {"type": "integer", "description": "Timeout in seconds for foreground commands (default 45, max 120)"}}, "required": ["command"]}}},
+    {"type": "function", "function": {"name": "bg_task", "description": "Manage background dev servers/watchers started with run_command(background=true): list, logs, or kill.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "logs", "kill"]}, "task_id": {"type": "string", "description": "Task ID returned by run_command(background=true)"}}, "required": ["action"]}}},
     {"type": "function", "function": {"name": "web_search", "description": "Search the live internet (DuckDuckGo Lite) for URLs, titles, and snippets.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}}, "required": ["query"]}}},
     {"type": "function", "function": {"name": "fetch_url", "description": "Fetch an HTTP/HTTPS web page, docs URL, JSON API, or raw file as clean text.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
     {"type": "function", "function": {"name": "download_url", "description": "Download an online file (up to 30 MB) into the workspace.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "path": {"type": "string"}}, "required": ["url", "path"]}}},
@@ -856,6 +857,17 @@ class LiveBrowser:
         except Exception:
             return "(could not index elements)"
 
+    def _quick_frame(self, page):
+        """Fast screenshot-only update for interactive user clicks/typing/scrolling (skips slow DOM indexing)."""
+        fn, iurl = self._take_screenshot(page)
+        title = ""
+        try:
+            title = page.title()
+        except Exception:
+            pass
+        self.state = {"open": True, "url": page.url, "title": title, "image_url": iurl, "updated_at": time.time()}
+        return {"text": f"URL: {page.url}", "image": fn, "image_url": iurl}
+
     def _describe(self, page, prefix=""):
         title = page.title()
         body = compact_text(page.inner_text("body") or "", 6000)
@@ -895,7 +907,7 @@ class LiveBrowser:
                 kw = {
                     "user_data_dir": BROWSER_PROFILE_DIR,
                     "headless": headless,
-                    "viewport": {"width": 900, "height": 1200},
+                    "viewport": {"width": 1280, "height": 720},
                     "args": ["--disable-gpu", "--no-sandbox"],
                 }
                 if exe:
@@ -961,15 +973,44 @@ class LiveBrowser:
                     time.sleep(0.35)
                     res_q.put(self._describe(p, f"Clicked element={cmd.get('element_id') or cmd.get('selector')}"))
                 elif action == "click_xy":
-                    rx, ry = float(cmd.get("rx", 0.5)), float(cmd.get("ry", 0.5))
+                    rx, ry = max(0.0, min(1.0, float(cmd.get("rx", 0.5)))), max(0.0, min(1.0, float(cmd.get("ry", 0.5))))
                     vp = p.viewport_size or {"width": 900, "height": 1200}
-                    p.mouse.click(rx * vp["width"], ry * vp["height"])
-                    try:
-                        p.wait_for_load_state("networkidle", timeout=2500)
-                    except Exception:
-                        pass
+                    if cmd.get("double"):
+                        p.mouse.dblclick(rx * vp["width"], ry * vp["height"])
+                    else:
+                        p.mouse.click(rx * vp["width"], ry * vp["height"])
+                    time.sleep(0.22)
+                    if cmd.get("fast"):
+                        res_q.put(self._quick_frame(p))
+                    else:
+                        try:
+                            p.wait_for_load_state("networkidle", timeout=1500)
+                        except Exception:
+                            pass
+                        res_q.put(self._describe(p, f"Clicked ({rx:.2f},{ry:.2f})"))
+                elif action == "type_text":
+                    txt = str(cmd.get("text") or "")
+                    if txt:
+                        p.keyboard.insert_text(txt)
+                    time.sleep(0.12)
+                    res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, f"Typed {len(txt)} chars"))
+                elif action == "wheel":
+                    dx = float(cmd.get("dx") or 0)
+                    dy = float(cmd.get("dy") or 360)
+                    p.mouse.wheel(dx, dy)
+                    time.sleep(0.15)
+                    res_q.put(self._quick_frame(p))
+                elif action == "reload":
+                    p.reload(wait_until="domcontentloaded", timeout=20000)
                     time.sleep(0.35)
-                    res_q.put(self._describe(p, f"Clicked ({rx:.2f},{ry:.2f})"))
+                    res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, "Reloaded"))
+                elif action == "open_external":
+                    u = (cmd.get("url") or (p.url if p else "") or "").strip()
+                    if u and u != "about:blank":
+                        webbrowser.open(u)
+                        res_q.put({"text": f"Opened in external browser: {u}", "image": None})
+                    else:
+                        res_q.put({"text": "No URL to open externally.", "image": None})
                 elif action == "select":
                     loc = self._locate(p, cmd)
                     val = (cmd.get("value") or cmd.get("text") or "").strip()
@@ -1007,12 +1048,16 @@ class LiveBrowser:
                 elif action == "press":
                     key = cmd.get("key") or "Enter"
                     p.keyboard.press(key)
-                    time.sleep(0.8)
-                    res_q.put(self._describe(p, f"Pressed key {key}"))
+                    time.sleep(0.15 if cmd.get("fast") else 0.5)
+                    res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, f"Pressed key {key}"))
                 elif action == "back":
                     p.go_back(wait_until="domcontentloaded", timeout=15000)
-                    time.sleep(0.6)
-                    res_q.put(self._describe(p, "Navigated back"))
+                    time.sleep(0.35)
+                    res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, "Navigated back"))
+                elif action == "forward":
+                    p.go_forward(wait_until="domcontentloaded", timeout=15000)
+                    time.sleep(0.35)
+                    res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, "Navigated forward"))
                 elif action == "scroll":
                     dy = 650 if (cmd.get("direction") or "down").lower() != "up" else -650
                     p.mouse.wheel(0, dy)
@@ -1803,6 +1848,27 @@ def load_skills_index(force=False):
     with _SKILLS_LOCK:
         if _SKILLS_INDEX is not None and not force:
             return _SKILLS_INDEX
+        cache_path = os.path.join(DATA_DIR, "skills_index_cache.json")
+        dir_sig = []
+        for sdir in SKILLS_DIRS:
+            if os.path.isdir(sdir):
+                try:
+                    dir_sig.append(f"{sdir}:{int(os.path.getmtime(sdir))}:{len(os.listdir(sdir))}")
+                except OSError:
+                    pass
+        sig_str = "|".join(dir_sig)
+        if not force and os.path.isfile(cache_path):
+            try:
+                with open(cache_path, "r", encoding="utf-8") as cf:
+                    cached = json.load(cf)
+                if cached.get("sig") == sig_str and isinstance(cached.get("items"), dict):
+                    _SKILLS_INDEX = {
+                        k: {**v, "tokens": set(v.get("tokens") or [])}
+                        for k, v in cached["items"].items()
+                    }
+                    return _SKILLS_INDEX
+            except Exception:
+                pass
         idx = {}
         for sdir in SKILLS_DIRS:
             if not os.path.isdir(sdir):
@@ -1822,6 +1888,13 @@ def load_skills_index(force=False):
                 except Exception:
                     continue
         _SKILLS_INDEX = idx
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            serial = {k: {**v, "tokens": sorted(v["tokens"])} for k, v in idx.items()}
+            with open(cache_path, "w", encoding="utf-8") as cf:
+                json.dump({"sig": sig_str, "items": serial}, cf)
+        except Exception:
+            pass
         return idx
 
 
@@ -2188,6 +2261,11 @@ class MCPManager:
         if not self._loaded:
             self.reload()
 
+    def ensure_loaded_async(self):
+        if not self._loaded:
+            self._loaded = True
+            threading.Thread(target=self.reload, daemon=True).start()
+
     def get_openai_tools(self):
         self.ensure_loaded()
         with self._lock:
@@ -2199,8 +2277,9 @@ class MCPManager:
             return name in self._tool_map
 
     def get_lazy_index(self):
-        """Return compact {server_name: [tool_name, ...]} with zero JSON schemas (Antigravity-style lazy MCP)."""
-        self.ensure_loaded()
+        """Return compact {server_name: [tool_name, ...]} with zero JSON schemas and zero blocking connect."""
+        if not self._loaded:
+            self.ensure_loaded_async()
         out = {}
         with self._lock:
             for sname, cli in self._clients.items():
@@ -2274,22 +2353,118 @@ class MCPManager:
 MCP_MANAGER = MCPManager()
 
 
-def detect_linux_env():
-    """Detect native Linux bash (Colab/Linux) or usable WSL2 Linux distros (Windows)."""
+_LINUX_ENV_CACHE = {"ts": 0.0, "val": None}
+_BG_TASKS = {}
+_BG_LOCK = threading.Lock()
+
+
+def detect_linux_env(force=False):
+    """Detect native Linux bash (Colab/Linux) or usable WSL2 Linux distros (Windows). Cached 5 min."""
     if os.name != "nt":
         return {"available": True, "mode": "bash", "distros": ["native-linux"], "default": "native-linux"}
+    now = time.time()
+    if not force and _LINUX_ENV_CACHE["val"] is not None and (now - _LINUX_ENV_CACHE["ts"]) < 300.0:
+        return _LINUX_ENV_CACHE["val"]
     wsl_bin = shutil.which("wsl")
     if not wsl_bin:
-        return {"available": False, "mode": "none", "distros": [], "default": ""}
+        val = {"available": False, "mode": "none", "distros": [], "default": ""}
+        _LINUX_ENV_CACHE["ts"] = now
+        _LINUX_ENV_CACHE["val"] = val
+        return val
     try:
-        r = subprocess.run([wsl_bin, "-l", "-q"], capture_output=True, timeout=6)
+        r = subprocess.run([wsl_bin, "-l", "-q"], capture_output=True, timeout=4)
         raw = r.stdout.decode("utf-16-le", errors="ignore") if b"\x00" in r.stdout else r.stdout.decode("utf-8", errors="replace")
         distros = [ln.strip().lstrip("\ufeff") for ln in raw.splitlines() if ln.strip() and "docker-desktop" not in ln.lower()]
         if distros:
-            return {"available": True, "mode": "wsl", "distros": distros, "default": distros[0]}
-        return {"available": False, "mode": "wsl-no-distro", "distros": [], "default": ""}
+            val = {"available": True, "mode": "wsl", "distros": distros, "default": distros[0]}
+        else:
+            val = {"available": False, "mode": "wsl-no-distro", "distros": [], "default": ""}
     except Exception:
-        return {"available": False, "mode": "none", "distros": [], "default": ""}
+        val = {"available": False, "mode": "none", "distros": [], "default": ""}
+    _LINUX_ENV_CACHE["ts"] = now
+    _LINUX_ENV_CACHE["val"] = val
+    return val
+
+
+def start_background_command(command, workdir=None):
+    """Launch a dev server/watcher detached, wait briefly to catch instant crashes, and return PID + log tail."""
+    cmd_text = str(command or "").strip()
+    if not cmd_text:
+        return "ERROR: empty command"
+    wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+    os.makedirs(SCRATCH_DIR, exist_ok=True)
+    tid = "bg_" + uuid.uuid4().hex[:6]
+    log_path = os.path.join(SCRATCH_DIR, f"{tid}.log")
+    log_f = open(log_path, "w", encoding="utf-8", errors="replace")
+    try:
+        if os.name == "nt":
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-Command", cmd_text],
+                cwd=wd, stdout=log_f, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+        else:
+            proc = subprocess.Popen(
+                ["bash", "-lc", cmd_text],
+                cwd=wd, stdout=log_f, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+    except Exception as exc:
+        log_f.close()
+        return f"ERROR: failed to launch background command: {type(exc).__name__}: {exc}"
+    with _BG_LOCK:
+        _BG_TASKS[tid] = {"id": tid, "cmd": cmd_text, "cwd": wd, "proc": proc, "log": log_path, "started": time.time(), "log_f": log_f}
+    time.sleep(1.2)
+    rc = proc.poll()
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as rf:
+            tail = rf.read()[-2500:].strip()
+    except Exception:
+        tail = ""
+    if rc is not None:
+        return f"Background task {tid} exited immediately (exit_code={rc}):\n{tail or '(no output)'}"
+    return f"OK: started background task `{tid}` (pid={proc.pid})\nLog: {log_path}\nUse bg_task(action='logs'|'kill', task_id='{tid}') to inspect or stop.\nInitial output:\n{tail or '(starting up...)'}"
+
+
+def manage_bg_task(action, task_id=""):
+    act = (action or "").strip().lower()
+    if act == "list":
+        with _BG_LOCK:
+            if not _BG_TASKS:
+                return "No background tasks."
+            lines = []
+            for tid, info in _BG_TASKS.items():
+                rc = info["proc"].poll()
+                st = "running" if rc is None else f"exited({rc})"
+                lines.append(f"- {tid} [{st}] pid={info['proc'].pid}: {info['cmd'][:80]}")
+            return "\n".join(lines)
+    with _BG_LOCK:
+        info = _BG_TASKS.get(task_id)
+    if not info:
+        return f"ERROR: unknown background task '{task_id}'"
+    if act == "logs":
+        rc = info["proc"].poll()
+        st = "running" if rc is None else f"exited({rc})"
+        try:
+            with open(info["log"], "r", encoding="utf-8", errors="replace") as rf:
+                txt = rf.read()[-4000:].strip()
+        except Exception as e:
+            txt = f"(could not read log: {e})"
+        return f"Task `{task_id}` [{st}] pid={info['proc'].pid}:\n{txt or '(no output yet)'}"
+    if act == "kill":
+        proc = info["proc"]
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        try:
+            info["log_f"].close()
+        except Exception:
+            pass
+        return f"OK: stopped background task `{task_id}` (pid={proc.pid})"
+    return f"ERROR: unknown bg_task action '{act}' (use list, logs, kill)"
 
 
 def _win_to_wsl_path(path):
@@ -2662,8 +2837,10 @@ def _run_file_diagnostics(filepath, workdir=None):
                     issues.append((r.stdout or r.stderr).strip()[:800])
     except Exception as e:
         issues.append(f"diag check skipped: {e}")
-    # Invalidate repo map cache on edits so next repo_map reflects updated symbols
-    _REPO_MAP_CACHE.clear()
+    # Invalidate only repo map cache entries covering this file's directory
+    for ck in list(_REPO_MAP_CACHE.keys()):
+        if file_dir.startswith(ck[0]) or ck[0].startswith(file_dir):
+            _REPO_MAP_CACHE.pop(ck, None)
     tag = f" ({', '.join(checks_run)})" if checks_run else ""
     if issues:
         return f"\n[Diagnostics FAILED{tag} — fix before continuing]\n" + "\n".join(issues)
@@ -2929,8 +3106,14 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             if _command_needs_approval(cmd_str, pol):
                 ap = add_approval("shell", f"Approve command ({pol})", cmd_str[:240], workdir, cmd_str)
                 return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.\nCommand: {cmd_str}", {}
-            res = run_terminal_command(cmd_str, workdir=workdir, shell="auto", timeout=120)
+            if args.get("background"):
+                return start_background_command(cmd_str, workdir=workdir), {}
+            t_sec = max(5, min(120, int(args.get("timeout") or 45)))
+            res = run_terminal_command(cmd_str, workdir=workdir, shell="auto", timeout=t_sec)
             return f"exit_code={res['exit_code']} [{res['shell']}]\n{res['output']}", {}
+
+        if name == "bg_task":
+            return manage_bg_task(args.get("action", ""), args.get("task_id", "")), {}
 
         if name == "web_search":
             q = (args.get("query") or "").strip()
@@ -3412,7 +3595,10 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         sys_text += "\n\n[Working Memory Snapshot — Compacted Session History]\n" + session["rolling_summary"].strip()
     out = [{"role": "system", "content": sys_text}]
     allowed = {t["function"]["name"] for t in _tools_for_mode(mode)}
-    allowed.update(t["function"]["name"] for t in MCP_MANAGER.get_openai_tools())
+    if cfg.get("mcp_eager_tools"):
+        allowed.update(t["function"]["name"] for t in MCP_MANAGER.get_openai_tools())
+    else:
+        allowed.update(MCP_MANAGER._tool_map.keys())
     if drop_images:
         keep_imgs = set()
     else:
@@ -4068,7 +4254,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
             if _drain_queued_user_msgs(session):
                 stall_streak = 0
                 if step >= max_steps - 3:
-                    max_steps = min(max_steps + 6, 50)
+                    max_steps = min(max_steps + 6, 200)
                     with JOBS_LOCK:
                         if sid in JOBS:
                             JOBS[sid]["max_steps"] = max_steps
@@ -4825,6 +5011,7 @@ class Handler(BaseHTTPRequestHandler):
                         "queue_pos": v.get("queue_pos", 0),
                         "live_tps": v.get("live_tps", 0),
                         "tool_elapsed": round(time.time() - v["tool_started_at"], 1) if v.get("tool_started_at") else 0,
+                        "queued_msgs": [str(m.get("content") or "(attachment)")[:180] for m in (v.get("queued_msgs") or [])],
                     }
                     for k, v in JOBS.items()
                 }
@@ -5225,6 +5412,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/browser/action":
             body = self._read_json()
+            if body.get("action") == "open_external":
+                u = (body.get("url") or LIVE_BROWSER.state.get("url") or "").strip()
+                if not u:
+                    return self._send_json(400, {"ok": False, "error": "No URL to open"})
+                if not u.startswith(("http://", "https://")):
+                    u = "https://" + u
+                webbrowser.open(u)
+                return self._send_json(200, {"ok": True, "text": f"Opened {u}", "state": LIVE_BROWSER.state})
             try:
                 res = LIVE_BROWSER.run(body)
                 return self._send_json(200, {"ok": True, "text": res["text"], "state": LIVE_BROWSER.state})
@@ -5435,7 +5630,7 @@ class Handler(BaseHTTPRequestHandler):
                 with JOBS_LOCK:
                     if sid in JOBS and JOBS[sid]["status"] == "running":
                         JOBS[sid].setdefault("queued_msgs", []).append(q_msg)
-                        return self._send_json(200, {"queued": True, "session_id": sid})
+                        return self._send_json(200, {"queued": True, "queued_count": len(JOBS[sid]["queued_msgs"]), "session_id": sid})
             # Auto-inject @file and @git mentions cleanly!
             mention_blocks = []
             for m in re.finditer(r"@([A-Za-z0-9_./\\-]+)", user_text):

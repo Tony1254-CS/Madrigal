@@ -1405,7 +1405,8 @@
   }
   .b-url:focus { border-color: var(--border-2); }
   .b-view { flex: 1; min-height: 0; overflow: auto; background: var(--code-bg); display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; }
-  .b-view img { width: 100%; height: auto; min-height: 100%; object-fit: contain; object-position: top center; border-radius: 0; border: none; cursor: pointer; display: block; flex-shrink: 0; }
+  .b-view img { width: 100%; height: auto; object-fit: contain; object-position: top left; border-radius: 0; border: none; cursor: pointer; display: block; flex-shrink: 0; }
+  .b-view iframe { width: 100%; height: 100%; border: none; background: #0b0c0e; flex: 1; display: none; }
   .b-empty { margin: auto; color: var(--dim); font-size: 12px; }
   .b-foot { padding: 4px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
 
@@ -1719,18 +1720,21 @@
 
   <div class="resizer hidden" id="resizerBrowser"></div>
   <aside class="bpanel" id="bpanel">
-    <div class="b-bar">
+    <div class="b-bar" style="gap:4px;">
+      <button class="btn btn-ghost" id="bBackBtn" title="Back" style="padding:4px 6px;"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button class="btn btn-ghost" id="bRefreshBtn" title="Reload page" style="padding:4px 6px;"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36L21 8m0-5v5h-5"/></svg></button>
       <input class="b-url" id="bUrlInput" placeholder="https://" />
-      <button class="btn" id="bGoBtn" style="padding:4px 9px;font-size:11.5px;">Go</button>
-      <button class="btn btn-ghost" id="bLoginBtn" title="Open visible browser once to sign in (saves session locally)" style="font-size:11px;padding:4px 7px;">Login</button>
-      <button class="btn btn-ghost" id="bScrollUpBtn" title="Scroll up"><svg class="ic" viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg></button>
-      <button class="btn btn-ghost" id="bScrollDownBtn" title="Scroll down"><svg class="ic" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
-      <button class="btn btn-ghost" id="bRefreshBtn" title="Refresh"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36L21 8m0-5v5h-5"/></svg></button>
-      <button class="btn btn-ghost" id="bCloseBtn" title="Close"><svg class="ic" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      <button class="btn" id="bGoBtn" style="padding:4px 8px;font-size:11.5px;">Go</button>
+      <button class="btn btn-ghost" id="bLiveBtn" title="Toggle Live 60fps iframe (best for localhost apps/games) vs Agent screenshot view" style="font-size:11px;padding:4px 6px;">Live</button>
+      <button class="btn btn-ghost" id="bLoginBtn" title="Open visible browser once to sign in (saves session locally)" style="font-size:11px;padding:4px 6px;">Login</button>
+      <button class="btn btn-ghost" id="bExtBtn" title="Open current tab in external browser" style="padding:4px 6px;"><svg class="ic" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 13v5a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h5"/></svg></button>
+      <button class="btn btn-ghost" id="bCloseBtn" title="Close" style="padding:4px 6px;"><svg class="ic" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
-    <div class="b-view" id="bView">
+    <div class="b-view" id="bView" tabindex="0" style="position:relative;outline:none;cursor:pointer;" title="Click to interact · type/scroll directly when focused">
       <div class="b-empty" id="bEmpty">No page loaded</div>
-      <img id="bImg" style="display:none;" alt="Browser" />
+      <iframe id="bFrame" sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals allow-popups" allow="autoplay; fullscreen; keyboard-map"></iframe>
+      <img id="bImg" style="display:none;width:100%;height:auto;user-select:none;-webkit-user-drag:none;" alt="Browser" />
+      <span id="bRipple" style="display:none;position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:2px solid #60a5fa;background:rgba(96,165,250,0.22);pointer-events:none;transition:transform 0.28s ease,opacity 0.28s ease;"></span>
     </div>
     <div class="b-foot">
       <span id="bTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
@@ -2841,14 +2845,48 @@
   bindResizer("resizerBrowser", "--bp-w", "qwen4_bp_w", 240, window.innerWidth * 0.78, true);
   bindResizer("resizerRight", "--rp-w", "qwen4_rp_w", 180, 500, true);
 
-  // Embedded split browser
+  // Embedded split browser (auto Live 60fps iframe for localhost games/apps, Playwright screenshots for external sites)
+  let bLiveMode = false;
+  function _isLocalUrl(u) {
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[\:\:1\])(:\d+)?(\/|$)/i.test(String(u || "").trim());
+  }
+  function setBrowserLiveMode(on, url) {
+    bLiveMode = Boolean(on);
+    const frame = $("bFrame"), img = $("bImg"), empty = $("bEmpty"), lb = $("bLiveBtn");
+    if (lb) {
+      lb.style.color = bLiveMode ? "#4ade80" : "";
+      lb.textContent = bLiveMode ? "Live ●" : "Live";
+    }
+    if (bLiveMode) {
+      const target = (url || $("bUrlInput").value.trim() || "").trim();
+      if (target) {
+        const norm = target.startsWith("http") ? target : "https://" + target;
+        if (frame && frame.src !== norm) frame.src = norm;
+        if (empty) empty.style.display = "none";
+        if (img) img.style.display = "none";
+        if (frame) { frame.style.display = "block"; frame.focus(); }
+      }
+      if ($("bStatus")) $("bStatus").textContent = "Live 60fps";
+    } else {
+      if (frame) frame.style.display = "none";
+      if (img && img.src) { img.style.display = "block"; if (empty) empty.style.display = "none"; }
+      if ($("bStatus")) $("bStatus").textContent = "";
+    }
+  }
   function renderBrowserState(bs) {
     if (!bs || !bs.open || !bs.updated_at || bs.updated_at <= lastBrowserTs) return;
     lastBrowserTs = bs.updated_at;
     $("bpanel").classList.add("open"); syncResizers();
     $("bUrlInput").value = bs.url || "";
     $("bTitle").textContent = bs.title || bs.url || "";
-    if (bs.image_url) { $("bEmpty").style.display = "none"; $("bImg").style.display = "block"; $("bImg").src = bs.image_url + "?t=" + Math.floor(bs.updated_at * 1000); }
+    if (bLiveMode || _isLocalUrl(bs.url)) {
+      setBrowserLiveMode(true, bs.url);
+    } else if (bs.image_url) {
+      if ($("bFrame")) $("bFrame").style.display = "none";
+      $("bEmpty").style.display = "none";
+      $("bImg").style.display = "block";
+      $("bImg").src = bs.image_url + "?t=" + Math.floor(bs.updated_at * 1000);
+    }
   }
   async function browserCmd(payload) {
     $("bStatus").textContent = "...";
@@ -3027,7 +3065,9 @@
     if (sendBtn) sendBtn.title = isRun ? "Send message to steer running agent" : "Send";
     const sw = $("telSpeedWrap");
     if (isRun) {
-      if (j.queue_pos > 1) $("statusLine").textContent = `Queued #${j.queue_pos}`;
+      const qCnt = (j.queued_msgs || []).length;
+      if (qCnt > 0) $("statusLine").textContent = `Steering queued (${qCnt})`;
+      else if (j.queue_pos > 1) $("statusLine").textContent = `Queued #${j.queue_pos}`;
       else if (j.tool_elapsed > 0) $("statusLine").textContent = `Tool ${j.tool_elapsed}s`;
       else if (j.live_tps > 0) $("statusLine").textContent = `${j.live_tps} tok/s · ${j.elapsed}s`;
       else $("statusLine").textContent = `${j.elapsed}s`;
@@ -3321,6 +3361,14 @@
         if (lj.live_tps > 0 && (lj.live_content || lj.live_reasoning)) inner += `<div class="live-tps">${lj.live_tps} t/s</div>`;
       }
       w.innerHTML = inner + `</div>`; box.appendChild(w);
+      if (Array.isArray(lj.queued_msgs) && lj.queued_msgs.length) {
+        for (const qTxt of lj.queued_msgs) {
+          const qw = document.createElement("div");
+          qw.className = "msg-wrap";
+          qw.innerHTML = `<div class="msg-user" style="opacity:0.78;border:1px dashed rgba(125,166,232,0.45);"><div style="font-size:10.5px;color:#7da6e8;margin-bottom:2px;font-weight:500;">Queued · applies on next step</div>${esc(qTxt)}</div>`;
+          box.appendChild(qw);
+        }
+      }
     }
     if (nearBottom || force) box.scrollTop = box.scrollHeight;
   }
@@ -3420,8 +3468,12 @@
       try {
         const res = await api("/api/chat", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ session_id: activeId, mode, workdir: $("workdirInput").value.trim(), message: text, attachments: atts, persona }) });
         if (res.queued) {
-          $("statusLine").textContent = "Queued — agent will read on next step";
-          pollLoop();
+          if (jobsMap[activeId]) {
+            jobsMap[activeId].queued_msgs = (jobsMap[activeId].queued_msgs || []).concat([text || "(attachment)"]);
+          }
+          $("statusLine").textContent = `Steering queued (${res.queued_count || 1})`;
+          renderMessages(true);
+          updateRunControls();
           return;
         }
       } catch (e) { $("statusLine").textContent = e.message; return; }
@@ -3698,7 +3750,18 @@
   $("toggleFilesBtn").onclick = () => { if ($("rpanel").classList.toggle("open")) refreshFiles(); syncResizers(); };
   $("toggleBrowserBtn").onclick = () => { $("bpanel").classList.toggle("open"); syncResizers(); };
   $("bCloseBtn").onclick = () => { $("bpanel").classList.remove("open"); syncResizers(); };
-  $("bGoBtn").onclick = () => { const u = $("bUrlInput").value.trim(); if (u) browserCmd({ action: "open", url: u }); };
+  $("bGoBtn").onclick = () => {
+    const u = $("bUrlInput").value.trim();
+    if (!u) return;
+    const norm = u.startsWith("http") ? u : "https://" + u;
+    $("bUrlInput").value = norm;
+    if (bLiveMode || _isLocalUrl(norm)) {
+      setBrowserLiveMode(true, norm);
+    } else {
+      browserCmd({ action: "open", url: norm });
+    }
+  };
+  if ($("bLiveBtn")) $("bLiveBtn").onclick = () => setBrowserLiveMode(!bLiveMode, $("bUrlInput").value.trim());
   $("bLoginBtn").onclick = async () => {
     const u = $("bUrlInput").value.trim() || "https://studio.youtube.com";
     $("bStatus").textContent = "Opening login...";
@@ -3706,10 +3769,83 @@
     catch (e) { $("bStatus").textContent = e.message.slice(0, 24); }
   };
   $("bUrlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("bGoBtn").click(); });
-  $("bScrollDownBtn").onclick = () => browserCmd({ action: "scroll", direction: "down" });
-  $("bScrollUpBtn").onclick = () => browserCmd({ action: "scroll", direction: "up" });
-  $("bRefreshBtn").onclick = () => browserCmd({ action: "screenshot" });
-  $("bImg").onclick = (e) => { const rect = $("bImg").getBoundingClientRect(); browserCmd({ action: "click_xy", rx: (e.clientX - rect.left) / rect.width, ry: (e.clientY - rect.top) / rect.height }); };
+  if ($("bBackBtn")) $("bBackBtn").onclick = () => { if (bLiveMode && $("bFrame")?.contentWindow) { try { $("bFrame").contentWindow.history.back(); return; } catch {} } browserCmd({ action: "back", fast: true }); };
+  $("bRefreshBtn").onclick = () => { if (bLiveMode && $("bFrame")) { const s = $("bFrame").src; $("bFrame").src = s; return; } browserCmd({ action: "reload", fast: true }); };
+  if ($("bExtBtn")) $("bExtBtn").onclick = async () => {
+    const u = $("bUrlInput").value.trim();
+    if (!u) { $("bStatus").textContent = "No URL"; return; }
+    try {
+      await api("/api/browser/action", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ action: "open_external", url: u }) });
+      $("bStatus").textContent = "Opened externally";
+      setTimeout(() => { if ($("bStatus").textContent === "Opened externally") $("bStatus").textContent = ""; }, 2000);
+    } catch (e) { window.open(u.startsWith("http") ? u : "https://" + u, "_blank", "noopener"); }
+  };
+  let _bTypeBuf = "", _bTypeTimer = null, _bWheelTimer = null, _bWheelDy = 0;
+  function _bRippleAt(e) {
+    const rip = $("bRipple"), view = $("bView");
+    if (!rip || !view) return;
+    const vr = view.getBoundingClientRect();
+    rip.style.transition = "none";
+    rip.style.left = (e.clientX - vr.left) + "px";
+    rip.style.top = (e.clientY - vr.top + view.scrollTop) + "px";
+    rip.style.transform = "scale(0.6)";
+    rip.style.opacity = "0.95";
+    rip.style.display = "block";
+    requestAnimationFrame(() => {
+      rip.style.transition = "transform 0.28s ease, opacity 0.28s ease";
+      rip.style.transform = "scale(1.8)";
+      rip.style.opacity = "0";
+    });
+  }
+  $("bImg").onclick = (e) => {
+    const rect = $("bImg").getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    $("bView").focus();
+    _bRippleAt(e);
+    browserCmd({ action: "click_xy", rx: (e.clientX - rect.left) / rect.width, ry: (e.clientY - rect.top) / rect.height, fast: true });
+  };
+  $("bImg").ondblclick = (e) => {
+    const rect = $("bImg").getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    $("bView").focus();
+    browserCmd({ action: "click_xy", rx: (e.clientX - rect.left) / rect.width, ry: (e.clientY - rect.top) / rect.height, double: true, fast: true });
+  };
+  $("bView").addEventListener("wheel", (e) => {
+    if ($("bImg").style.display === "none") return;
+    e.preventDefault();
+    _bWheelDy += e.deltaY;
+    if (!_bWheelTimer) {
+      _bWheelTimer = setTimeout(() => {
+        const dy = _bWheelDy; _bWheelDy = 0; _bWheelTimer = null;
+        browserCmd({ action: "wheel", dx: 0, dy, fast: true });
+      }, 120);
+    }
+  }, { passive: false });
+  $("bView").addEventListener("keydown", (e) => {
+    if ($("bImg").style.display === "none") return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // let paste handler fire
+    const special = ["Enter", "Backspace", "Tab", "Escape", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
+    if (special.includes(e.key)) {
+      e.preventDefault();
+      if (_bTypeBuf) { const b = _bTypeBuf; _bTypeBuf = ""; clearTimeout(_bTypeTimer); browserCmd({ action: "type_text", text: b, fast: true }).then(() => browserCmd({ action: "press", key: e.key, fast: true })); }
+      else { browserCmd({ action: "press", key: e.key, fast: true }); }
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      _bTypeBuf += e.key;
+      clearTimeout(_bTypeTimer);
+      _bTypeTimer = setTimeout(() => {
+        const b = _bTypeBuf; _bTypeBuf = "";
+        if (b) browserCmd({ action: "type_text", text: b, fast: true });
+      }, 90);
+    }
+  });
+  $("bView").addEventListener("paste", (e) => {
+    if ($("bImg").style.display === "none") return;
+    const txt = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+    if (txt) { e.preventDefault(); browserCmd({ action: "type_text", text: txt, fast: true }); }
+  });
   $("refreshFilesBtn").onclick = refreshFiles;
   $("viewerClose").onclick = () => $("viewerBg").classList.remove("open");
   $("previewClose").onclick = () => { $("previewBg").classList.remove("open"); $("previewFrame").srcdoc = ""; };
