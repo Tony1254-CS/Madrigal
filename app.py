@@ -1006,11 +1006,11 @@ class LiveBrowser:
                     res_q.put(self._quick_frame(p) if cmd.get("fast") else self._describe(p, "Reloaded"))
                 elif action == "open_external":
                     u = (cmd.get("url") or (p.url if p else "") or "").strip()
-                    if u and u != "about:blank":
+                    if u and u.startswith(("http://", "https://")):
                         webbrowser.open(u)
                         res_q.put({"text": f"Opened in external browser: {u}", "image": None})
                     else:
-                        res_q.put({"text": "No URL to open externally.", "image": None})
+                        res_q.put({"text": "ERROR: only http/https URLs allowed for external browser.", "image": None})
                 elif action == "select":
                     loc = self._locate(p, cmd)
                     val = (cmd.get("value") or cmd.get("text") or "").strip()
@@ -1402,6 +1402,16 @@ def list_workspace_tree(root_dir):
             if len(entries) >= 400:
                 return entries
     return entries
+
+
+def _is_within_workdir(target_path, workdir):
+    """Return True if resolved realpath of target_path stays inside workdir."""
+    try:
+        wd_real = os.path.realpath(os.path.abspath(workdir or BASE_DIR))
+        t_real = os.path.realpath(os.path.abspath(target_path))
+        return os.path.commonpath([wd_real, t_real]) == wd_real
+    except ValueError:
+        return False
 
 
 def resolve_path(p, workdir):
@@ -2982,6 +2992,18 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
     """Returns (text_result, extra_meta_dict)."""
     if mode == "plan" and name in MUTATING_TOOLS:
         return f"ERROR: [Plan Mode — Read-Only] Tool `{name}` is blocked while in Plan mode. Finish your plan and ask the user to switch to Build (Agent) mode before editing files or running commands.", {}
+    # Security boundary: block mutating files outside the active workspace (or touching Madrigal's secret config)
+    if name in ("write_file", "edit_file", "delete_file", "move_file", "download_url"):
+        check_paths = [args.get("path"), args.get("src"), args.get("dst")]
+        cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+        for cp in check_paths:
+            if not cp:
+                continue
+            rp = resolve_path(str(cp), workdir)
+            if os.path.realpath(os.path.abspath(rp)) == cfg_real:
+                return "ERROR: [Security] Refused to modify Madrigal config.json (contains API keys).", {}
+            if not _is_within_workdir(rp, workdir):
+                return f"ERROR: [Security] Refused to modify path outside active workspace: {rp}", {}
     try:
         if name == "list_files":
             target = resolve_path(args.get("path") or ".", workdir)
@@ -4685,7 +4707,30 @@ class Handler(BaseHTTPRequestHandler):
             return True, True
         return False, False
 
+    def _send_security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _host_ok(self):
+        """Block DNS rebinding attacks in local mode by strictly validating the Host header."""
+        if AUTH_TOKEN:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return True
+        allowed = {
+            f"127.0.0.1:{PORT}",
+            f"localhost:{PORT}",
+            f"[::1]:{PORT}",
+            "127.0.0.1",
+            "localhost",
+        }
+        return host in allowed
+
     def _origin_ok(self):
+        if not self._host_ok():
+            return False
         if AUTH_TOKEN:
             # Remote token-protected mode allows requests matching the active Host header (e.g. trycloudflare.com)
             origin = self.headers.get("Origin")
@@ -4702,6 +4747,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_security_headers()
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -4709,9 +4755,13 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _read_json(self):
-        n = int(self.headers.get("Content-Length") or "0")
-        if n > MAX_UPLOAD_BYTES:
-            raise ValueError("Payload too large (>30 MB)")
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            n = int(raw_len)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+        if n < 0 or n > MAX_UPLOAD_BYTES:
+            raise ValueError("Payload size out of bounds (0..30 MB)")
         return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
 
     def do_GET(self):
@@ -4730,6 +4780,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self._send_security_headers()
                 if set_cookie and AUTH_TOKEN:
                     self.send_header("Set-Cookie", f"madrigal_token={AUTH_TOKEN}; Path=/; HttpOnly; SameSite=Lax")
                 self.send_header("Content-Length", str(len(body)))
@@ -4765,13 +4816,19 @@ class Handler(BaseHTTPRequestHandler):
             if not safe_id(fn):
                 return self._send_json(400, {"error": "bad filename"})
             fp = os.path.join(UPLOADS_DIR, fn)
-            if not os.path.exists(fp):
+            if not os.path.isfile(fp):
                 return self._send_json(404, {"error": "not found"})
             with open(fp, "rb") as f:
                 body = f.read()
+            ext = os.path.splitext(fn)[1].lower()
+            dangerous_exts = {".html", ".htm", ".xhtml", ".svg", ".xml", ".js", ".mjs", ".cjs"}
+            ctype = "application/octet-stream" if ext in dangerous_exts else (mimetypes.guess_type(fp)[0] or "application/octet-stream")
             try:
                 self.send_response(200)
-                self.send_header("Content-Type", mimetypes.guess_type(fp)[0] or "application/octet-stream")
+                self.send_header("Content-Type", ctype)
+                self._send_security_headers()
+                if ext in dangerous_exts:
+                    self.send_header("Content-Disposition", f'attachment; filename="{os.path.basename(fn)}"')
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -5416,10 +5473,14 @@ class Handler(BaseHTTPRequestHandler):
                 u = (body.get("url") or LIVE_BROWSER.state.get("url") or "").strip()
                 if not u:
                     return self._send_json(400, {"ok": False, "error": "No URL to open"})
-                if not u.startswith(("http://", "https://")):
-                    u = "https://" + u
-                webbrowser.open(u)
-                return self._send_json(200, {"ok": True, "text": f"Opened {u}", "state": LIVE_BROWSER.state})
+                if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", u) and not u.lower().startswith(("http://", "https://")):
+                    return self._send_json(400, {"ok": False, "error": "Only http/https URLs allowed"})
+                parsed_u = urllib.parse.urlparse(u if "://" in u else "https://" + u)
+                if parsed_u.scheme not in ("http", "https") or not parsed_u.netloc:
+                    return self._send_json(400, {"ok": False, "error": "Only http/https URLs allowed"})
+                safe_u = parsed_u.geturl()
+                webbrowser.open(safe_u)
+                return self._send_json(200, {"ok": True, "text": f"Opened {safe_u}", "state": LIVE_BROWSER.state})
             try:
                 res = LIVE_BROWSER.run(body)
                 return self._send_json(200, {"ok": True, "text": res["text"], "state": LIVE_BROWSER.state})
