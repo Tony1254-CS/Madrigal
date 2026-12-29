@@ -765,31 +765,38 @@ class LiveBrowser:
         """Tag visible interactive elements with data-q4-id and return a compact numbered list."""
         js = """() => {
             document.querySelectorAll('[data-q4-id]').forEach(el => el.removeAttribute('data-q4-id'));
-            const els = [...document.querySelectorAll('a[href], button, input, textarea, select, [role=button]')];
+            const els = [...document.querySelectorAll('a[href], button, input, textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=option], [role=combobox], [contenteditable="true"]')];
             const out = [];
             let id = 1;
             for (const el of els) {
                 const r = el.getBoundingClientRect();
-                if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight + 120) continue;
+                if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight + 180) continue;
                 const st = window.getComputedStyle(el);
                 if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
                 el.setAttribute('data-q4-id', String(id));
                 const tag = el.tagName.toLowerCase();
-                let label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 55);
+                let label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 65);
                 let extra = '';
                 if (tag === 'a') {
-                    extra = ` -> ${(el.getAttribute('href') || '').slice(0, 45)}`;
+                    extra = ` -> ${(el.getAttribute('href') || '').slice(0, 50)}`;
                 } else if (tag === 'select') {
-                    const opts = [...el.options].slice(0, 6).map(o => `${o.text.trim()}(${o.value})`).join(', ');
+                    const opts = [...el.options].slice(0, 8).map(o => `${o.text.trim()}(${o.value})`).join(', ');
                     const selTxt = el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : '';
                     label = el.getAttribute('name') || el.id || label;
                     extra = ` [selected="${selTxt}" options: ${opts}]`;
+                } else if (el.type === 'checkbox' || el.type === 'radio') {
+                    extra = ` (${el.type}, ${el.checked ? 'checked' : 'unchecked'})`;
                 } else if (el.type) {
                     extra = ` (${el.type})`;
+                } else if (el.getAttribute('role')) {
+                    extra = ` (role=${el.getAttribute('role')})`;
+                }
+                if ((tag === 'input' || tag === 'textarea') && el.value && el.type !== 'password') {
+                    extra += ` [val="${String(el.value).slice(0, 30)}"]`;
                 }
                 out.push(`[${id}] ${tag}${extra} "${label}"`);
                 id++;
-                if (out.length >= 60) break;
+                if (out.length >= 100) break;
             }
             return out.join('\\n');
         }"""
@@ -800,7 +807,7 @@ class LiveBrowser:
 
     def _describe(self, page, prefix=""):
         title = page.title()
-        body = compact_text(page.inner_text("body") or "", 3000)
+        body = compact_text(page.inner_text("body") or "", 6000)
         els = self._snapshot_interactive(page)
         fn, iurl = self._take_screenshot(page)
         self.state = {"open": True, "url": page.url, "title": title, "image_url": iurl, "updated_at": time.time()}
@@ -878,7 +885,11 @@ class LiveBrowser:
                     if not url.startswith(("http://", "https://")):
                         url = "https://" + url
                     p.goto(url, wait_until="domcontentloaded", timeout=25000)
-                    time.sleep(1.0)
+                    try:
+                        p.wait_for_load_state("networkidle", timeout=4000)
+                    except Exception:
+                        pass
+                    time.sleep(0.35)
                     res_q.put(self._describe(p, f"Opened {p.url}"))
                 elif action == "upload_file":
                     fp = (cmd.get("file_path") or "").strip()
@@ -886,17 +897,27 @@ class LiveBrowser:
                         raise FileNotFoundError(f"File not found: {fp}")
                     sel = cmd.get("selector") or 'input[type="file"]'
                     p.locator(sel).first.set_input_files(fp, timeout=10000)
-                    time.sleep(1.0)
+                    time.sleep(0.8)
                     res_q.put(self._describe(p, f"Uploaded file: {fp}"))
                 elif action == "click":
                     loc = self._locate(p, cmd)
+                    loc.scroll_into_view_if_needed(timeout=4000)
                     loc.click(timeout=8000)
-                    time.sleep(0.9)
+                    try:
+                        p.wait_for_load_state("networkidle", timeout=2500)
+                    except Exception:
+                        pass
+                    time.sleep(0.35)
                     res_q.put(self._describe(p, f"Clicked element={cmd.get('element_id') or cmd.get('selector')}"))
                 elif action == "click_xy":
                     rx, ry = float(cmd.get("rx", 0.5)), float(cmd.get("ry", 0.5))
-                    p.mouse.click(rx * 1280, ry * 800)
-                    time.sleep(0.8)
+                    vp = p.viewport_size or {"width": 900, "height": 1200}
+                    p.mouse.click(rx * vp["width"], ry * vp["height"])
+                    try:
+                        p.wait_for_load_state("networkidle", timeout=2500)
+                    except Exception:
+                        pass
+                    time.sleep(0.35)
                     res_q.put(self._describe(p, f"Clicked ({rx:.2f},{ry:.2f})"))
                 elif action == "select":
                     loc = self._locate(p, cmd)
@@ -3781,7 +3802,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 # Only inject a visual screenshot message when the model explicitly requests action='screenshot'
                 # (live split-screen UI still updates via t_msg['image_url']; avoids fake user turns breaking Qwen tool chains!)
                 b_act = (fn_args.get("action") or "").lower() if fn == "browser_action" else ""
-                if meta.get("image") and (fn != "browser_action" or b_act == "screenshot"):
+                send_vision = (fn != "browser_action") or (b_act in ("open", "click", "click_xy", "type", "select", "scroll", "back", "screenshot") and not _is_llama_server(cfg))
+                if meta.get("image") and send_vision:
                     session["messages"].append({
                         "role": "user",
                         "content": f"[Browser screenshot from {fn}]",
