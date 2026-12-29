@@ -2963,7 +2963,7 @@
             <span class="apr-status ${esc(it.status)}">${esc(it.status)}</span>
           </div>
           <div class="apr-body">${esc(it.action_summary)}</div>
-          ${it.target_url ? `<a class="apr-url" href="${esc(it.target_url)}" target="_blank">${esc(it.target_url)}</a>` : ""}
+          ${it.target_url ? `<a class="apr-url" href="${esc(it.target_url)}" target="_blank" rel="noopener noreferrer">${esc(it.target_url)}</a>` : ""}
           ${it.draft_text ? `<pre class="apr-draft">${esc(it.draft_text)}</pre>` : ""}
           <div class="apr-actions">
             ${it.status === "pending" ? `<button class="btn btn-primary" data-apr-dec="approved" data-apr-id="${esc(it.id)}" style="padding:3px 10px;font-size:11px;">Approve</button><button class="btn" data-apr-dec="rejected" data-apr-id="${esc(it.id)}" style="padding:3px 10px;font-size:11px;">Reject</button>` : ""}
@@ -3350,7 +3350,7 @@
         let attHtml = "";
         if (m.attachments?.length) {
           attHtml = `<div class="msg-atts">` + m.attachments.map(a => {
-            if (a.kind === "image" && a.url) return `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" /></a>`;
+            if (a.kind === "image" && a.url) return `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(a.url)}" /></a>`;
             return `<span class="att-badge">${esc(a.orig_name)}</span>`;
           }).join("") + `</div>`;
         }
@@ -3387,7 +3387,7 @@
           const res = toolMap[tc.id], card = document.createElement("details");
           const tname = tc.function?.name || "tool";
           card.className = "tool-card";
-          const shot = res?.image_url ? `<a href="${esc(res.image_url)}" target="_blank"><img class="tool-shot" src="${esc(res.image_url)}" /></a>` : "";
+          const shot = res?.image_url ? `<a href="${esc(res.image_url)}" target="_blank" rel="noopener noreferrer"><img class="tool-shot" src="${esc(res.image_url)}" /></a>` : "";
           const canUndo = res && (tname === "write_file" || tname === "edit_file") && activeId && !isRun;
           const undoBtn = canUndo ? `<button class="tool-undo" type="button" data-undo-tool="1">Undo</button>` : "";
           const activeTimer = (!res && isRun && lj.tool_elapsed > 0) ? `<span style="color:var(--dim);font-size:10.5px;margin-left:auto;">${lj.tool_elapsed}s</span>` : "";
@@ -4346,7 +4346,7 @@
       const res = await api("/api/providers");
       providerPresets = res.providers || [];
       if (providerPresets.length) {
-        $("sProvider").innerHTML = providerPresets.map(p => `<option value="${p.id}">${p.label}</option>`).join("");
+        $("sProvider").innerHTML = providerPresets.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
       }
     } catch {}
   }
@@ -4403,7 +4403,7 @@
         if (r.model_meta) cfg.model_context_limits = Object.assign({}, cfg.model_context_limits || {}, r.model_meta);
         $("modelList").innerHTML = r.models.map(m => {
           const c = (r.model_meta || {})[m];
-          return `<option value="${m.replace(/"/g, "&quot;")}">${c ? fmtCtx(c) + " ctx" : ""}</option>`;
+          return `<option value="${esc(m)}">${c ? esc(fmtCtx(c)) + " ctx" : ""}</option>`;
         }).join("");
         $("connStatus").style.color = "#4ade80";
         $("connStatus").textContent = `Loaded ${r.count} models — click the Model box to pick one.`;

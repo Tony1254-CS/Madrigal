@@ -99,6 +99,12 @@ def _shutdown_cleanly(server):
         server.server_close()
     except Exception:
         pass
+    try:
+        pool = getattr(server, "_pool", None)
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
 
 
 _SINGLE_INSTANCE_HANDLE = None
@@ -141,8 +147,12 @@ def _load_window_state():
 
 def _save_window_state(w, h):
     try:
-        with open(_win_state_path(), "w", encoding="utf-8") as f:
+        p = _win_state_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"width": int(w), "height": int(h)}, f)
+            f.flush()
+        os.replace(tmp, p)
     except Exception:
         pass
 

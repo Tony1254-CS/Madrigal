@@ -5964,11 +5964,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"ok": False, "error": "invalid directory"})
             cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             try:
-                st = subprocess.run(["git", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
-                df = subprocess.run(["git", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
-                fdf = subprocess.run(["git", "diff"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
-                sdf = subprocess.run(["git", "diff", "--cached"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
-                br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                st = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                df = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                fdf = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                sdf = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff", "--cached"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                br = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
             except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
                 return self._send_json(200, {"ok": False, "branch": "", "status": str(exc), "diff": "", "full_diff": "", "staged_diff": ""})
             return self._send_json(200, {
@@ -5998,7 +5998,13 @@ class Handler(BaseHTTPRequestHandler):
             tool_calls = sum(len(m.get("tool_calls") or []) for m in msgs if m.get("role") == "assistant")
             tps_vals = [m["tps"] for m in msgs if m.get("tps")]
             cidx = os.path.join(CHECKPOINTS_DIR, sid, "index.json")
-            ckpts = len(json.load(open(cidx, encoding="utf-8"))) if os.path.exists(cidx) else 0
+            ckpts = 0
+            if os.path.exists(cidx):
+                try:
+                    with open(cidx, "r", encoding="utf-8") as cf:
+                        ckpts = len(json.load(cf))
+                except Exception:
+                    ckpts = 0
             return self._send_json(200, {
                 "messages": len(msgs),
                 "approx_tokens": total_chars // 4,
@@ -6604,7 +6610,7 @@ class Handler(BaseHTTPRequestHandler):
             ar = subprocess.run(add_cmd, cwd=wd, capture_output=True, text=True, timeout=15, creationflags=cflags)
             if ar.returncode != 0:
                 return self._send_json(400, {"ok": False, "error": (ar.stdout + ar.stderr).strip()})
-            cr = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=15, creationflags=cflags)
+            cr = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=15, creationflags=cflags)
             return self._send_json(200 if cr.returncode == 0 else 400, {"ok": cr.returncode == 0, "output": (cr.stdout + cr.stderr).strip()})
 
         if path == "/api/git/revert":
@@ -6619,7 +6625,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(403, {"error": "path outside workspace"})
             safe_rel = os.path.relpath(fp_real, wd_real)
             cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            rr = subprocess.run(["git", "checkout", "--", safe_rel], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+            rr = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "checkout", "--", safe_rel], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
             return self._send_json(200 if rr.returncode == 0 else 400, {"ok": rr.returncode == 0, "output": (rr.stdout + rr.stderr).strip()})
 
         if path == "/api/chat":
@@ -6666,8 +6672,8 @@ class Handler(BaseHTTPRequestHandler):
                 seen_mentions.add(tok)
                 if tok == "git" and os.path.isdir(workdir):
                     try:
-                        st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
-                        df = subprocess.run(["git", "diff"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
+                        st = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
+                        df = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "diff"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
                         mention_blocks.append(f"[@git]\n{st.stdout.strip()}\n{df.stdout[:6000]}")
                     except (FileNotFoundError, subprocess.TimeoutExpired, Exception) as exc:
                         mention_blocks.append(f"[@git unavailable: {type(exc).__name__}]")
@@ -6724,15 +6730,18 @@ class Handler(BaseHTTPRequestHandler):
             s = load_session(sid) if safe_id(sid) else None
             if not s:
                 return self._send_json(404, {"error": "not found"})
-            body = self._read_json()
-            if "title" in body and str(body["title"]).strip(): s["title"] = str(body["title"]).strip()[:100]
-            if "pinned" in body: s["pinned"] = bool(body["pinned"])
-            if "persona" in body: s["persona"] = str(body["persona"]).strip()[:32]
-            if "mode" in body and body["mode"] in ("chat", "agent"): s["mode"] = body["mode"]
-            if "temperature" in body:
-                if body["temperature"] is None: s.pop("temperature", None)
-                else: s["temperature"] = max(0.0, min(2.0, float(body["temperature"])))
-            if "truncate_to" in body: s["messages"] = s.get("messages", [])[:max(0, int(body["truncate_to"]))]
+            try:
+                body = self._read_json()
+                if "title" in body and str(body["title"]).strip(): s["title"] = str(body["title"]).strip()[:100]
+                if "pinned" in body: s["pinned"] = bool(body["pinned"])
+                if "persona" in body: s["persona"] = str(body["persona"]).strip()[:32]
+                if "mode" in body and body["mode"] in ("chat", "agent", "plan"): s["mode"] = body["mode"]
+                if "temperature" in body:
+                    if body["temperature"] is None: s.pop("temperature", None)
+                    else: s["temperature"] = max(0.0, min(2.0, float(body["temperature"])))
+                if "truncate_to" in body: s["messages"] = s.get("messages", [])[:max(0, int(body["truncate_to"]))]
+            except (ValueError, TypeError, _BadRequestError) as exc:
+                return self._send_json(400, {"error": str(exc)})
             save_session(s)
             return self._send_json(200, s)
         return self._send_json(404, {"error": "not found"})
