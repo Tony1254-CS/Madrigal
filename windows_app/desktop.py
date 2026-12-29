@@ -72,8 +72,8 @@ def bind_and_start_backend(preferred_ports=(8766, 8767, 8768, 0)):
 
     actual_port = server.server_address[1]
     madrigal_app.PORT = actual_port
-    # Ensure auth token is always synced even if app module read env earlier
-    madrigal_app.AUTH_TOKEN = os.environ["MADRIGAL_AUTH_TOKEN"]
+    # Sync auth token in-process and remove it from os.environ so child MCP/terminal processes never inherit it
+    madrigal_app.AUTH_TOKEN = os.environ.pop("MADRIGAL_AUTH_TOKEN", "") or madrigal_app.AUTH_TOKEN
 
     # Socket is already listening synchronously — zero blind sleep needed
     threading.Thread(target=madrigal_app.scheduler_loop, daemon=True, name="madrigal-scheduler").start()

@@ -861,10 +861,10 @@ TOOLS = [
 
 CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp", "describe_mcp_tool", "call_mcp_tool")]
 
-PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "manage_mcp", "describe_mcp_tool", "call_mcp_tool", "delegate_task"}
+PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task"}
 PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
 
-MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url"}
+MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
 PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url"}
 
 
@@ -1030,7 +1030,7 @@ class LiveBrowser:
                     "user_data_dir": BROWSER_PROFILE_DIR,
                     "headless": headless,
                     "viewport": {"width": 1280, "height": 720},
-                    "args": ["--disable-gpu", "--no-sandbox"],
+                    "args": ["--disable-gpu"] + (["--no-sandbox"] if os.environ.get("MADRIGAL_BROWSER_NO_SANDBOX") == "1" else []),
                 }
                 if exe:
                     kw["executable_path"] = exe
@@ -1104,8 +1104,15 @@ class LiveBrowser:
                     cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
                     data_real = os.path.realpath(os.path.abspath(DATA_DIR))
                     base_low = os.path.basename(fp_real).lower()
-                    wd_check = cmd.get("workdir") or load_config().get("default_workdir") or BASE_DIR
-                    if fp_real == cfg_real or fp_real.startswith(data_real + os.sep) or base_low in (".env", "id_rsa", "id_ed25519", "config.json", "credentials"):
+                    # Never trust caller-supplied workdir inside upload_file — bind strictly to server config/session workdir
+                    wd_check = load_config().get("default_workdir") or BASE_DIR
+                    sensitive_exts = (".pem", ".pfx", ".p12", ".key", ".kdbx", ".sqlite", ".db")
+                    if (
+                        fp_real == cfg_real
+                        or fp_real.startswith(data_real + os.sep)
+                        or base_low in (".env", "id_rsa", "id_ed25519", "config.json", "credentials", "cookies", "login data")
+                        or base_low.endswith(sensitive_exts)
+                    ):
                         raise PermissionError(f"[Security] Refused to upload sensitive file: {fp_real}")
                     if not _is_within_workdir(fp_real, wd_check):
                         raise PermissionError(f"[Security] Refused to upload file outside active workspace: {fp_real}")
@@ -1414,16 +1421,31 @@ def _is_masked_secret(val):
     return isinstance(val, str) and val.startswith(_SECRET_MASK_PREFIX)
 
 
+def _redact_nested_secrets(obj):
+    if isinstance(obj, dict):
+        res = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in ("api_key", "remote_linux_token", "secret", "password", "auth_token") and isinstance(v, str):
+                res[k] = _mask_secret(v)
+            else:
+                res[k] = _redact_nested_secrets(v)
+        return res
+    if isinstance(obj, list):
+        return [_redact_nested_secrets(x) for x in obj]
+    return obj
+
+
 def _redact_config(cfg):
-    out = dict(cfg or {})
-    ak = str(out.get("api_key") or "")
+    out = _redact_nested_secrets(dict(cfg or {}))
+    ak = str((cfg or {}).get("api_key") or "")
     out["has_api_key"] = bool(ak)
     out["api_key"] = _mask_secret(ak)
-    rlt = str(out.get("remote_linux_token") or "")
+    rlt = str((cfg or {}).get("remote_linux_token") or "")
     if "remote_linux_token" in out:
         out["has_remote_linux_token"] = bool(rlt)
         out["remote_linux_token"] = _mask_secret(rlt)
-    profs = out.get("provider_profiles")
+    profs = (cfg or {}).get("provider_profiles")
     if isinstance(profs, dict):
         red_profs = {}
         for k, v in profs.items():
@@ -1445,10 +1467,13 @@ def _origin_pair(url):
 
 
 def _is_ip_blocked(ip_obj, allow_local=False):
+    # Unpack IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254) before every check
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
     if ip_obj.is_multicast or ip_obj.is_unspecified:
         return True
-    # Always block cloud metadata & link-local (169.254.0.0/16, fe80::/10)
-    if ip_obj.is_link_local or str(ip_obj) in ("169.254.169.254", "fd00:ec2::254"):
+    # Always block cloud metadata & link-local (AWS/GCP/Azure/Alibaba)
+    if ip_obj.is_link_local or str(ip_obj) in ("169.254.169.254", "168.63.129.16", "100.100.100.200", "fd00:ec2::254"):
         return True
     if not allow_local and (ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_reserved):
         return True
@@ -1465,7 +1490,10 @@ def _validate_outbound_url(url, allow_local=False):
     host = (p.hostname or "").strip().lower()
     if not host:
         raise ValueError("URL hostname is required")
-    if not allow_local and host in ("localhost", "localhost.localdomain", "metadata.google.internal"):
+    # Always block cloud metadata hostnames even when allow_local=True
+    if host in ("metadata.google.internal", "metadata.goog", "instance-data"):
+        raise ValueError("Blocked cloud metadata hostname")
+    if not allow_local and host in ("localhost", "localhost.localdomain"):
         raise ValueError("Blocked internal/local hostname")
     try:
         ip_direct = ipaddress.ip_address(host)
@@ -1477,8 +1505,10 @@ def _validate_outbound_url(url, allow_local=False):
             raise
     try:
         infos = _sock.getaddrinfo(host, p.port or (443 if p.scheme.lower() == "https" else 80), proto=_sock.IPPROTO_TCP)
-    except Exception:
-        # Let urlopen report DNS errors naturally if unresolvable, unless clearly localhost alias
+    except Exception as exc:
+        # Fail closed on DNS errors when local/internal targets are disallowed
+        if not allow_local:
+            raise ValueError(f"Blocked unresolvable hostname {host}: {exc}")
         return u
     for info in infos:
         addr = info[4][0]
@@ -1949,6 +1979,9 @@ def resolve_path(p, workdir):
         # Block UNC paths (NTLM leak risk)
         if raw.startswith(("\\\\", "//")):
             raise ValueError(f"UNC paths are blocked: {raw!r}")
+        # Block drive-relative Windows paths like "C:foo" (not absolute, can escape workdir)
+        if re.match(r"^[A-Za-z]:(?![\\/])", raw):
+            raise ValueError(f"Drive-relative paths are blocked: {raw!r}")
         # Block NTFS Alternate Data Streams outside a drive letter prefix
         rest = raw[2:] if re.match(r"^[A-Za-z]:", raw) else raw
         if ":" in rest:
@@ -2973,7 +3006,12 @@ def detect_linux_env(force=False):
         _LINUX_ENV_CACHE["val"] = val
         return val
     try:
-        r = subprocess.run([wsl_bin, "-l", "-q"], capture_output=True, timeout=4)
+        r = subprocess.run(
+            [wsl_bin, "-l", "-q"],
+            capture_output=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         raw = r.stdout.decode("utf-16-le", errors="ignore") if b"\x00" in r.stdout else r.stdout.decode("utf-8", errors="replace")
         distros = [ln.strip().lstrip("\ufeff") for ln in raw.splitlines() if ln.strip() and "docker-desktop" not in ln.lower()]
         if distros:
@@ -3108,8 +3146,14 @@ def _run_remote_colab_linux(command, cfg, timeout=60):
     if not r_url or not r_tok:
         return {
             "ok": False, "exit_code": 1, "shell": "colab",
-            "output": "Remote Colab Linux not configured. Set 'Remote Linux URL' (e.g. https://study-elderly-reattach.ngrok-free.dev) and 'Remote Linux Token' (from madrigal_token.txt) in Settings.",
+            "output": "Remote Colab Linux not configured. Set 'Remote Linux URL' (https://...) and 'Remote Linux Token' in Settings.",
         }
+    if not r_url.lower().startswith("https://"):
+        return {"ok": False, "exit_code": 1, "shell": "colab", "output": "ERROR: [Security] Remote Linux URL must use https:// to protect X-Madrigal-Token."}
+    try:
+        _validate_outbound_url(r_url, allow_local=False)
+    except ValueError as exc:
+        return {"ok": False, "exit_code": 1, "shell": "colab", "output": f"ERROR: [Security] {exc}"}
     target = r_url + "/api/terminal/run"
     payload = json.dumps({"command": command, "shell": "bash", "workdir": "/content/ctf_lab", "timeout": timeout}).encode("utf-8")
     req = urllib.request.Request(
@@ -3118,8 +3162,8 @@ def _run_remote_colab_linux(command, cfg, timeout=60):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, context=get_ssl_context(), timeout=min(125, timeout + 10)) as r:
-            res = json.loads(r.read().decode("utf-8", errors="replace"))
+        with _safe_open_url(req, allow_local=False, timeout=min(125, timeout + 10)) as r:
+            res = json.loads(r.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
             res["shell"] = "colab-linux"
             return res
     except Exception as e:
@@ -3130,14 +3174,18 @@ def _command_needs_approval(command, policy):
     pol = (policy or "auto_safe").strip().lower()
     if pol == "turbo":
         return False
-    if pol == "always_ask":
+    if pol in ("always_ask", "request_review"):
         return True
     cmd = (command or "").lower()
     risky_patterns = (
-        "rm -rf", "rm -fr", "remove-item", "del /s", "rmdir /s", "format ", "mkfs",
-        "dd if=", "shutdown", "reboot", "git push --force", "git reset --hard",
-        "curl ", "wget ", "invoke-expression", "iex ", "| sh", "| bash", "chmod 777",
-        "drop table", "drop database", "truncate table", "reg delete", "net user",
+        "rm -rf", "rm -fr", "rm ", "remove-item", "del ", "del/", "erase ",
+        "rmdir ", "rd /s", "format ", "mkfs", "dd if=", "shutdown", "reboot",
+        "git push --force", "git push -f", "git reset --hard", "git clean", "git checkout --",
+        "curl ", "wget ", "irm ", "iwr ", "invoke-webrequest", "invoke-restmethod",
+        "invoke-expression", "iex ", "| sh", "| bash", "chmod 777", "start-process",
+        "powershell -enc", "powershell -e ", "certutil", "bitsadmin",
+        "set-content", "clear-content", "drop table", "drop database", "truncate table",
+        "reg delete", "net user",
     )
     return any(p in cmd for p in risky_patterns)
 
@@ -3187,7 +3235,11 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
 
 _REPO_MAP_CACHE = collections.OrderedDict()
 _REPO_MAP_CACHE_MAX = 12
-_REPO_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".next", ".pytest_cache", "installer"}
+_REPO_SKIP_DIRS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
+    "target", ".next", ".pytest_cache", "installer", "skills", "data",
+    "browser_profile", ".agents", ".gemini", "coverage", "out", "__pypackages__",
+}
 _SYM_PATTERNS = {
     ".js": [
         re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)"),
@@ -3559,6 +3611,13 @@ def _apply_unified_patch(patch_text, workdir, sid=None):
             if not hunks or new_path == "/dev/null":
                 continue
             target = resolve_path(new_path, workdir)
+            cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+            data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+            t_real = os.path.realpath(os.path.abspath(target))
+            if t_real == cfg_real or t_real.startswith(data_real + os.sep):
+                return f"ERROR: [Security] Refused to patch protected Madrigal file: {new_path}"
+            if not _is_within_workdir(target, workdir):
+                return f"ERROR: [Security] Refused to patch path outside active workspace: {new_path}"
             if not os.path.isfile(target):
                 return f"ERROR: patch target not found: {target}"
             with open(target, "r", encoding="utf-8", errors="replace") as f:
@@ -3615,18 +3674,26 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
     """Returns (text_result, extra_meta_dict)."""
     if mode == "plan" and name in MUTATING_TOOLS:
         return f"ERROR: [Plan Mode — Read-Only] Tool `{name}` is blocked while in Plan mode. Finish your plan and ask the user to switch to Build (Agent) mode before editing files or running commands.", {}
-    # Security boundary: block mutating files outside the active workspace (or touching Madrigal's secret config)
-    if name in ("write_file", "edit_file", "delete_file", "move_file", "download_url"):
+    if mode == "chat" and name in ("write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url", "read_file", "list_files", "search_text", "find_files", "repo_map", "find_references"):
+        return f"ERROR: [Chat Mode] Tool `{name}` is only available in Agent/Plan mode.", {}
+    # Security boundary: keep ALL file-mutating AND file-reading tools inside the active workspace
+    # and never allow reading/writing Madrigal's secret config.json or internal data directory.
+    if name in ("write_file", "edit_file", "delete_file", "move_file", "download_url", "read_file", "list_files", "search_text", "find_files", "repo_map", "find_references"):
         check_paths = [args.get("path"), args.get("src"), args.get("dst")]
         cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+        data_real = os.path.realpath(os.path.abspath(DATA_DIR))
         for cp in check_paths:
             if not cp:
                 continue
-            rp = resolve_path(str(cp), workdir)
-            if os.path.realpath(os.path.abspath(rp)) == cfg_real:
-                return "ERROR: [Security] Refused to modify Madrigal config.json (contains API keys).", {}
+            try:
+                rp = resolve_path(str(cp), workdir)
+            except ValueError as ve:
+                return f"ERROR: [Security] {ve}", {}
+            rp_real = os.path.realpath(os.path.abspath(rp))
+            if rp_real == cfg_real or rp_real.startswith(data_real + os.sep):
+                return "ERROR: [Security] Refused to access protected Madrigal config/data files.", {}
             if not _is_within_workdir(rp, workdir):
-                return f"ERROR: [Security] Refused to modify path outside active workspace: {rp}", {}
+                return f"ERROR: [Security] Refused to access path outside active workspace: {rp}", {}
     try:
         if name == "list_files":
             target = resolve_path(args.get("path") or ".", workdir)
@@ -4467,11 +4534,21 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
             payload["stop"] = stops
 
     effort = (cfg.get("reasoning_effort") or "medium").strip().lower()
+    prov_low = (cfg.get("provider") or "").strip().lower()
+    base_low = (cfg.get("base_url") or "").strip().lower()
+    model_low = (cfg.get("model") or "").strip().lower()
+    is_deepseek = (prov_low == "deepseek") or ("deepseek.com" in base_low)
+    is_deepseek_reasoner = is_deepseek and ("reasoner" in model_low or "r1" in model_low)
     if _is_llama_server(cfg):
         payload["top_k"] = int(cfg.get("top_k", 40) or 40)
         payload["min_p"] = float(cfg.get("min_p", 0.05) if cfg.get("min_p") not in (None, "") else 0.05)
         payload["presence_penalty"] = float(pres_pen or 0.0)
         payload["chat_template_kwargs"] = {"enable_thinking": (effort != "off") and (not bool(cfg.get("_disable_thinking")))}
+    elif is_deepseek:
+        # DeepSeek API rejects top_k and reasoning_effort; deepseek-reasoner ignores/rejects sampling params
+        if is_deepseek_reasoner:
+            for k in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
+                payload.pop(k, None)
     else:
         if cfg.get("top_k") not in (None, "", 0):
             try:
@@ -5305,6 +5382,10 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
             JOBS[sid]["detail"] = err[:120]
 
 
+class _BadRequestError(ValueError):
+    """Raised on malformed HTTP JSON bodies or invalid client payloads (maps to HTTP 400)."""
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -5444,17 +5525,34 @@ class Handler(BaseHTTPRequestHandler):
     def _read_json(self, max_bytes=512 * 1024):
         te = (self.headers.get("Transfer-Encoding") or "").lower()
         if "chunked" in te:
-            raise ValueError("Chunked transfer encoding not supported (411)")
+            raise _BadRequestError("Chunked transfer encoding not supported (411)")
         raw_len = (self.headers.get("Content-Length") or "0").strip()
         try:
             n = int(raw_len)
         except ValueError:
-            raise ValueError("Invalid Content-Length header")
+            raise _BadRequestError("Invalid Content-Length header")
         if n < 0 or n > max_bytes:
-            raise ValueError(f"Payload size out of bounds (0..{max_bytes} bytes)")
-        return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            raise _BadRequestError(f"Payload size out of bounds (0..{max_bytes} bytes)")
+        if not n:
+            return {}
+        try:
+            parsed_body = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _BadRequestError(f"Invalid JSON body: {exc}")
+        if not isinstance(parsed_body, dict):
+            raise _BadRequestError("JSON body must be an object")
+        return parsed_body
 
     def do_GET(self):
+        try:
+            return self._do_GET()
+        except _BadRequestError as bre:
+            return self._send_json(400, {"error": str(bre)})
+        except Exception as exc:
+            _LOGGER.exception("Unhandled GET error on %s", self.path)
+            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _do_GET(self):
         auth_ok, set_cookie = self._check_auth()
         if not auth_ok:
             return self._send_json(401, {"error": "unauthorized — open with ?token=YOUR_SECRET"})
@@ -5844,22 +5942,35 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
             rel = (qs.get("path") or [""])[0]
-            wd_abs = os.path.abspath(wd)
-            fp_abs = os.path.abspath(os.path.normpath(os.path.join(wd, rel)))
-            if os.path.commonpath([wd_abs, fp_abs]) != wd_abs or not os.path.isfile(fp_abs):
+            try:
+                fp_abs = resolve_path(rel, wd)
+            except ValueError:
+                return self._send_json(403, {"error": "forbidden path"})
+            fp_real = os.path.realpath(os.path.abspath(fp_abs))
+            cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+            data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+            if fp_real == cfg_real or fp_real.startswith(data_real + os.sep) or not _is_within_workdir(fp_real, wd):
+                return self._send_json(403, {"error": "path outside workspace"})
+            if not os.path.isfile(fp_real):
                 return self._send_json(404, {"error": "not found"})
-            with open(fp_abs, "r", encoding="utf-8", errors="replace") as f:
+            with open(fp_real, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read(120_000)
-            return self._send_json(200, {"path": rel, "content": content, "size": os.path.getsize(fp_abs)})
+            return self._send_json(200, {"path": rel, "content": content, "size": os.path.getsize(fp_real)})
 
         if path == "/api/git":
             qs = urllib.parse.parse_qs(parsed.query)
             wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
-            st = subprocess.run(["git", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10)
-            df = subprocess.run(["git", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10)
-            fdf = subprocess.run(["git", "diff"], cwd=wd, capture_output=True, text=True, timeout=10)
-            sdf = subprocess.run(["git", "diff", "--cached"], cwd=wd, capture_output=True, text=True, timeout=10)
-            br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wd, capture_output=True, text=True, timeout=10)
+            if not os.path.isdir(wd):
+                return self._send_json(400, {"ok": False, "error": "invalid directory"})
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                st = subprocess.run(["git", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                df = subprocess.run(["git", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                fdf = subprocess.run(["git", "diff"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                sdf = subprocess.run(["git", "diff", "--cached"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+                br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wd, capture_output=True, text=True, timeout=10, creationflags=cflags)
+            except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
+                return self._send_json(200, {"ok": False, "branch": "", "status": str(exc), "diff": "", "full_diff": "", "staged_diff": ""})
             return self._send_json(200, {
                 "ok": st.returncode == 0,
                 "branch": (br.stdout or "").strip() if br.returncode == 0 else "",
@@ -5934,6 +6045,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        try:
+            return self._do_POST()
+        except _BadRequestError as bre:
+            return self._send_json(400, {"error": str(bre)})
+        except Exception as exc:
+            _LOGGER.exception("Unhandled POST error on %s", self.path)
+            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _do_POST(self):
         auth_ok, _ = self._check_auth()
         if not auth_ok:
             return self._send_json(401, {"error": "unauthorized"})
@@ -6228,11 +6348,24 @@ class Handler(BaseHTTPRequestHandler):
             prof = dict(profiles.get(target_prov) or {})
             preset = preset_map.get(target_prov) or {}
             base_url = (body.get("base_url") or prof.get("base_url") or preset.get("base_url") or "").strip()
-            api_key = body.get("api_key") if "api_key" in body else (prof.get("api_key") if "api_key" in prof else (cfg.get("api_key") if target_prov == cur_prov else ""))
-            if not target_model:
-                target_model = (prof.get("model") or preset.get("default_model") or "").strip()
             if not base_url:
                 return self._send_json(400, {"ok": False, "error": f"No base_url configured for provider '{target_prov}'"})
+            try:
+                _validate_outbound_url(base_url, allow_local=True)
+            except ValueError as exc:
+                return self._send_json(400, {"ok": False, "error": f"Blocked base_url: {exc}"})
+            saved_url = (prof.get("base_url") or (cfg.get("base_url") if target_prov == cur_prov else "") or "").strip()
+            same_origin = (not saved_url) or (_origin_pair(base_url) == _origin_pair(saved_url))
+            raw_key = body.get("api_key") if "api_key" in body else None
+            if raw_key is not None and not _is_masked_secret(raw_key):
+                api_key = str(raw_key)
+            elif same_origin:
+                api_key = prof.get("api_key") if "api_key" in prof else (cfg.get("api_key") if target_prov == cur_prov else "")
+            else:
+                # Never carry a stored API key over to a different base_url origin
+                api_key = ""
+            if not target_model:
+                target_model = (prof.get("model") or preset.get("default_model") or "").strip()
             prof["base_url"] = base_url
             prof["api_key"] = api_key
             prof["model"] = target_model
@@ -6390,7 +6523,7 @@ class Handler(BaseHTTPRequestHandler):
             p = (body.get("path") or "").strip()
             if not p or not os.path.isdir(p):
                 return self._send_json(400, {"error": f"Folder does not exist: {p}"})
-            return self._send_json(200, {"ok": True, "config": remember_workdir(p)})
+            return self._send_json(200, {"ok": True, "config": _redact_config(_config_with_effective_ctx(remember_workdir(p)))})
 
         if path == "/api/pick_folder":
             body = self._read_json()
@@ -6463,7 +6596,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not rel:
                     continue
                 fp_real = os.path.realpath(resolve_path(rel, wd))
-                if os.path.commonpath([wd_real, fp_real]) != wd_real:
+                if not _is_within_workdir(fp_real, wd):
                     return self._send_json(403, {"error": f"path outside workspace: {rel}"})
                 safe_files.append(os.path.relpath(fp_real, wd_real))
             cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -6482,7 +6615,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": "file path required"})
             wd_real = os.path.realpath(wd)
             fp_real = os.path.realpath(resolve_path(rel, wd))
-            if os.path.commonpath([wd_real, fp_real]) != wd_real:
+            if not _is_within_workdir(fp_real, wd):
                 return self._send_json(403, {"error": "path outside workspace"})
             safe_rel = os.path.relpath(fp_real, wd_real)
             cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -6605,6 +6738,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(404, {"error": "not found"})
 
     def do_DELETE(self):
+        try:
+            return self._do_DELETE()
+        except _BadRequestError as bre:
+            return self._send_json(400, {"error": str(bre)})
+        except Exception as exc:
+            _LOGGER.exception("Unhandled DELETE error on %s", self.path)
+            return self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _do_DELETE(self):
         auth_ok, _ = self._check_auth()
         if not auth_ok:
             return self._send_json(401, {"error": "unauthorized"})
@@ -6697,7 +6839,7 @@ def main():
     if not AUTH_TOKEN and os.environ.get("MADRIGAL_NO_AUTH") != "1":
         import secrets as _sec
         AUTH_TOKEN = _sec.token_urlsafe(32)
-        os.environ["MADRIGAL_AUTH_TOKEN"] = AUTH_TOKEN
+        # Keep AUTH_TOKEN strictly in-process (never export into os.environ where child MCP/terminal processes inherit it!)
     import socket as _sock
 
     class _ExclusiveHTTPServer(ThreadingHTTPServer):
