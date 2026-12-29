@@ -10,13 +10,18 @@ Qwen4 Local Multimodal Agent & Offline Chatbot (v3).
 """
 
 import base64
+import collections
 import concurrent.futures
 import datetime
+import faulthandler
 import fnmatch
+import gc
 import html as html_mod
 import http.client
 import io
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import mimetypes
 import os
 import queue
@@ -369,6 +374,108 @@ LOCK = threading.Lock()
 WHISPER_LOCK = threading.Lock()
 _WHISPER_MODEL = None
 _WHISPER_MODEL_NAME = None
+_WHISPER_LAST_USED = 0.0
+_WHISPER_IDLE_SECONDS = 480.0
+LOGS_DIR = os.path.join(DATA_DIR, "logs")
+_LOGGER = logging.getLogger("madrigal")
+
+
+def _setup_observability():
+    """Configure faulthandler crash dumps, 5MBx3 rotating logs, and uncaught exception hooks."""
+    try:
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        if not faulthandler.is_enabled():
+            cf = open(os.path.join(LOGS_DIR, "crash.log"), "a", encoding="utf-8")
+            faulthandler.enable(file=cf, all_threads=True)
+        if not _LOGGER.handlers:
+            _LOGGER.setLevel(logging.INFO)
+            fh = RotatingFileHandler(
+                os.path.join(LOGS_DIR, "madrigal.log"),
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(threadName)s: %(message)s"))
+            _LOGGER.addHandler(fh)
+        _orig_excepthook = sys.excepthook
+
+        def _hook(exc_type, exc_val, exc_tb):
+            _LOGGER.error("Uncaught exception", exc_info=(exc_type, exc_val, exc_tb))
+            _orig_excepthook(exc_type, exc_val, exc_tb)
+
+        sys.excepthook = _hook
+
+        def _th_hook(args):
+            _LOGGER.error("Uncaught thread exception (%s)", getattr(args.thread, "name", "?"), exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+        threading.excepthook = _th_hook
+    except Exception:
+        pass
+
+
+def _dir_size_bytes(path):
+    total = 0
+    if not os.path.isdir(path):
+        return 0
+    for r, _dirs, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(r, fn))
+            except OSError:
+                pass
+    return total
+
+
+def _housekeep_data_dir(max_browser_shots=20, max_ckpt_days=30):
+    """Lightweight retention pass: prune old browser screenshots and expired checkpoints."""
+    removed = 0
+    try:
+        if os.path.isdir(UPLOADS_DIR):
+            shots = sorted(
+                (os.path.join(UPLOADS_DIR, f) for f in os.listdir(UPLOADS_DIR) if f.startswith("browser_") and f.endswith((".jpg", ".png"))),
+                key=lambda p: os.path.getmtime(p),
+                reverse=True,
+            )
+            for old in shots[max_browser_shots:]:
+                try:
+                    os.remove(old)
+                    removed += 1
+                except OSError:
+                    pass
+        if os.path.isdir(CHECKPOINTS_DIR):
+            cutoff = time.time() - (max_ckpt_days * 86400)
+            for sid in os.listdir(CHECKPOINTS_DIR):
+                sdir = os.path.join(CHECKPOINTS_DIR, sid)
+                if not os.path.isdir(sdir):
+                    continue
+                try:
+                    if os.path.getmtime(sdir) < cutoff:
+                        shutil.rmtree(sdir, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
+    except Exception as exc:
+        _LOGGER.warning("Housekeeping error: %s", exc)
+    return removed
+
+
+def _maybe_unload_idle_whisper():
+    global _WHISPER_MODEL, _WHISPER_MODEL_NAME
+    if _WHISPER_MODEL is None:
+        return False
+    if (time.time() - _WHISPER_LAST_USED) < _WHISPER_IDLE_SECONDS:
+        return False
+    with WHISPER_LOCK:
+        if _WHISPER_MODEL is not None and (time.time() - _WHISPER_LAST_USED) >= _WHISPER_IDLE_SECONDS:
+            _WHISPER_MODEL = None
+            _WHISPER_MODEL_NAME = None
+            gc.collect()
+            _LOGGER.info("Unloaded idle Whisper model to free RAM")
+            return True
+    return False
+
+
+_setup_observability()
 
 # Background job registry: session_id -> {status, step, max_steps, detail, started_at, cancel, live_content, live_reasoning}
 JOBS = {}
@@ -808,9 +915,24 @@ class LiveBrowser:
         raw_png = page.screenshot(type="png", full_page=False, timeout=15000)
         img = Image.open(io.BytesIO(raw_png)).convert("RGB")
         img.thumbnail((1280, 900), Image.Resampling.LANCZOS)
+        os.makedirs(UPLOADS_DIR, exist_ok=True)
         fn = f"browser_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.jpg"
         fp = os.path.join(UPLOADS_DIR, fn)
         img.save(fp, format="JPEG", quality=80, optimize=True)
+        # Rolling cleanup: keep only the 20 newest browser screenshots so SSD doesn't fill up
+        try:
+            shots = sorted(
+                (os.path.join(UPLOADS_DIR, f) for f in os.listdir(UPLOADS_DIR) if f.startswith("browser_") and f.endswith((".jpg", ".png"))),
+                key=lambda p: os.path.getmtime(p),
+                reverse=True,
+            )
+            for old in shots[20:]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+        except Exception:
+            pass
         return fn, f"/uploads/{fn}"
 
     def _snapshot_interactive(self, page):
@@ -937,16 +1059,35 @@ class LiveBrowser:
                         except Exception: pass
                         ctx = None
                         page = None
-                    p = ensure_page(headless=False)
                     u = (cmd.get("url") or "https://studio.youtube.com").strip()
+                    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", u) and not u.lower().startswith(("http://", "https://")):
+                        res_q.put({"text": f"ERROR: [Security] Blocked non-http/https URL scheme in login_window: {u}", "image": None})
+                        continue
+                    if not u.lower().startswith(("http://", "https://")):
+                        u = "https://" + u
+                    parsed_u = urllib.parse.urlparse(u)
+                    if parsed_u.hostname in ("127.0.0.1", "localhost", "::1") and parsed_u.port == PORT:
+                        res_q.put({"text": "ERROR: [Security] Refused to open Madrigal's own UI inside LiveBrowser.", "image": None})
+                        continue
+                    p = ensure_page(headless=False)
                     p.goto(u, wait_until="domcontentloaded", timeout=25000)
                     res_q.put({"text": f"Visible login window opened at {u}. Log in directly, then close the window to resume split-screen mode with your saved session.", "image": None})
                     continue
-                p = ensure_page(headless=True)
                 if action == "open":
                     url = (cmd.get("url") or "").strip()
-                    if not url.startswith(("http://", "https://")):
+                    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url) and not url.lower().startswith(("http://", "https://")):
+                        res_q.put({"text": f"ERROR: [Security] Blocked non-http/https URL scheme: {url}", "image": None})
+                        continue
+                    if not url.lower().startswith(("http://", "https://")):
                         url = "https://" + url
+                    parsed_u = urllib.parse.urlparse(url)
+                    if parsed_u.hostname in ("127.0.0.1", "localhost", "::1") and parsed_u.port == PORT:
+                        res_q.put({"text": "ERROR: [Security] Refused to open Madrigal's own UI inside LiveBrowser.", "image": None})
+                        continue
+                    if parsed_u.hostname == "169.254.169.254":
+                        res_q.put({"text": "ERROR: [Security] Cloud metadata endpoint blocked.", "image": None})
+                        continue
+                    p = ensure_page(headless=True)
                     p.goto(url, wait_until="domcontentloaded", timeout=25000)
                     try:
                         p.wait_for_load_state("networkidle", timeout=4000)
@@ -954,15 +1095,28 @@ class LiveBrowser:
                         pass
                     time.sleep(0.35)
                     res_q.put(self._describe(p, f"Opened {p.url}"))
+                    continue
                 elif action == "upload_file":
                     fp = (cmd.get("file_path") or "").strip()
-                    if not os.path.isfile(fp):
+                    if not fp or not os.path.isfile(fp):
                         raise FileNotFoundError(f"File not found: {fp}")
+                    fp_real = os.path.realpath(os.path.abspath(fp))
+                    cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+                    data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+                    base_low = os.path.basename(fp_real).lower()
+                    wd_check = cmd.get("workdir") or load_config().get("default_workdir") or BASE_DIR
+                    if fp_real == cfg_real or fp_real.startswith(data_real + os.sep) or base_low in (".env", "id_rsa", "id_ed25519", "config.json", "credentials"):
+                        raise PermissionError(f"[Security] Refused to upload sensitive file: {fp_real}")
+                    if not _is_within_workdir(fp_real, wd_check):
+                        raise PermissionError(f"[Security] Refused to upload file outside active workspace: {fp_real}")
+                    p = ensure_page(headless=True)
                     sel = cmd.get("selector") or 'input[type="file"]'
-                    p.locator(sel).first.set_input_files(fp, timeout=10000)
+                    p.locator(sel).first.set_input_files(fp_real, timeout=10000)
                     time.sleep(0.8)
-                    res_q.put(self._describe(p, f"Uploaded file: {fp}"))
-                elif action == "click":
+                    res_q.put(self._describe(p, f"Uploaded file: {fp_real}"))
+                    continue
+                p = ensure_page(headless=True)
+                if action == "click":
                     loc = self._locate(p, cmd)
                     loc.scroll_into_view_if_needed(timeout=4000)
                     loc.click(timeout=8000)
@@ -1079,6 +1233,14 @@ class LiveBrowser:
         rq = queue.Queue()
         self._q.put((args, rq))
         return rq.get(timeout=timeout)
+
+    def close(self):
+        """Cleanly terminate Playwright/Chromium when Madrigal exits (prevents orphaned 300-600 MB browser processes)."""
+        if self._thread is not None and self._thread.is_alive():
+            try:
+                self.run({"action": "close"}, timeout=8)
+            except Exception:
+                pass
 
 
 LIVE_BROWSER = LiveBrowser()
@@ -1535,19 +1697,21 @@ def extract_pdf(filepath):
 
 
 def transcribe_audio_local(filepath, model_name="base"):
-    global _WHISPER_MODEL, _WHISPER_MODEL_NAME
+    global _WHISPER_MODEL, _WHISPER_MODEL_NAME, _WHISPER_LAST_USED
     from faster_whisper import WhisperModel
     mname = (model_name or "base").strip()
     with WHISPER_LOCK:
         if _WHISPER_MODEL is None or _WHISPER_MODEL_NAME != mname:
             _WHISPER_MODEL = WhisperModel(mname, device="cpu", compute_type="int8")
             _WHISPER_MODEL_NAME = mname
+        _WHISPER_LAST_USED = time.time()
         try:
             segments, info = _WHISPER_MODEL.transcribe(filepath, beam_size=3, vad_filter=True)
             text = " ".join(s.text.strip() for s in segments).strip()
         except Exception:
             segments, info = _WHISPER_MODEL.transcribe(filepath, beam_size=3, vad_filter=False)
             text = " ".join(s.text.strip() for s in segments).strip()
+        _WHISPER_LAST_USED = time.time()
     return text, getattr(info, "language", "")
 
 
@@ -2942,7 +3106,8 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
         return {"ok": False, "exit_code": 1, "output": f"{type(e).__name__}: {e}", "shell": chosen}
 
 
-_REPO_MAP_CACHE = {}
+_REPO_MAP_CACHE = collections.OrderedDict()
+_REPO_MAP_CACHE_MAX = 12
 _REPO_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".next", ".pytest_cache", "installer"}
 _SYM_PATTERNS = {
     ".js": [
@@ -3073,6 +3238,9 @@ def build_repo_map(workdir, max_chars=2400, subpath="", query=""):
         used += len(ln) + 1
     out = "\n".join(lines) or "(no indexed symbols found)"
     _REPO_MAP_CACHE[cache_key] = (now, out)
+    _REPO_MAP_CACHE.move_to_end(cache_key)
+    while len(_REPO_MAP_CACHE) > _REPO_MAP_CACHE_MAX:
+        _REPO_MAP_CACHE.popitem(last=False)
     return out
 
 
@@ -3573,7 +3741,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             return f"OK: downloaded {len(data)} bytes -> {target}", {}
 
         if name == "browser_action":
-            res = LIVE_BROWSER.run(args)
+            res = LIVE_BROWSER.run({**args, "workdir": workdir})
             meta = {}
             if res.get("image"):
                 meta["image"] = res["image"]
@@ -5314,6 +5482,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return self._send_json(200, _redact_config(_config_with_effective_ctx(load_config())))
 
+        if path == "/api/storage":
+            return self._send_json(200, {
+                "data_dir": DATA_DIR,
+                "uploads_bytes": _dir_size_bytes(UPLOADS_DIR),
+                "checkpoints_bytes": _dir_size_bytes(CHECKPOINTS_DIR),
+                "sessions_bytes": _dir_size_bytes(SESSIONS_DIR),
+                "logs_bytes": _dir_size_bytes(LOGS_DIR),
+                "browser_profile_bytes": _dir_size_bytes(BROWSER_PROFILE_DIR),
+                "whisper_loaded": _WHISPER_MODEL is not None,
+            })
+
         if path == "/api/providers":
             return self._send_json(200, {"providers": PROVIDER_PRESETS})
 
@@ -5521,6 +5700,18 @@ class Handler(BaseHTTPRequestHandler):
             items.sort(key=lambda x: x["id"])
             return self._send_json(200, {"total": len(idx), "skills": items[:80]})
 
+        if path == "/api/log":
+            body = self._read_json(max_bytes=32 * 1024)
+            msg = str(body.get("message") or "")[:600]
+            src = str(body.get("source") or "ui")[:120]
+            _LOGGER.error("[UI] %s — %s", src, msg)
+            return self._send_json(200, {"ok": True})
+
+        if path == "/api/storage/clean":
+            removed = _housekeep_data_dir(max_browser_shots=10, max_ckpt_days=14)
+            unloaded = _maybe_unload_idle_whisper()
+            return self._send_json(200, {"ok": True, "removed": removed, "whisper_unloaded": unloaded})
+
         if path == "/api/memory":
             return self._send_json(200, {"memory": load_user_memory().replace("\n\n[Persistent User Memory]\n", "").strip()})
 
@@ -5541,13 +5732,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/jobs":
             with JOBS_LOCK:
+                now_ts = time.time()
+                # Prune finished jobs older than 30 min so long desktop sessions don't leak memory
+                stale_jids = [k for k, v in JOBS.items() if v.get("status") != "running" and (now_ts - float(v.get("started_at", now_ts))) > 1800]
+                for sk in stale_jids[:50]:
+                    JOBS.pop(sk, None)
                 snap = {
                     k: {
                         "status": v["status"],
                         "step": v["step"],
                         "max_steps": v["max_steps"],
                         "detail": v["detail"],
-                        "elapsed": round(time.time() - v["started_at"], 1),
+                        "elapsed": round(now_ts - v["started_at"], 1),
                         "queue_pos": v.get("queue_pos", 0),
                         "live_tps": v.get("live_tps", 0),
                         "tool_elapsed": round(time.time() - v["tool_started_at"], 1) if v.get("tool_started_at") else 0,
@@ -5668,6 +5864,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(411, {"error": "chunked transfer encoding not supported"})
         path = urllib.parse.urlparse(self.path).path
 
+        if path == "/api/log":
+            body = self._read_json(max_bytes=32 * 1024)
+            msg = str(body.get("message") or "")[:600]
+            src = str(body.get("source") or "ui")[:120]
+            _LOGGER.error("[UI] %s — %s", src, msg)
+            return self._send_json(200, {"ok": True})
+
+        if path == "/api/storage/clean":
+            removed = _housekeep_data_dir(max_browser_shots=10, max_ckpt_days=14)
+            unloaded = _maybe_unload_idle_whisper()
+            return self._send_json(200, {"ok": True, "removed": removed, "whisper_unloaded": unloaded})
+
         if path == "/api/memory":
             body = self._read_json()
             if body.get("replace") is not None:
@@ -5693,7 +5901,7 @@ class Handler(BaseHTTPRequestHandler):
                 workdir=body.get("workdir") or load_config().get("default_workdir") or BASE_DIR,
                 shell=body.get("shell") or "auto",
                 distro=body.get("distro") or "",
-                timeout=body.get("timeout") or 60,
+                timeout=max(5, min(120, int(body.get("timeout") or 60))),
             )
             return self._send_json(200, res)
 
@@ -6233,22 +6441,35 @@ class Handler(BaseHTTPRequestHandler):
                     if sid in JOBS and JOBS[sid]["status"] == "running":
                         JOBS[sid].setdefault("queued_msgs", []).append(q_msg)
                         return self._send_json(200, {"queued": True, "queued_count": len(JOBS[sid]["queued_msgs"]), "session_id": sid})
-            # Auto-inject @file and @git mentions cleanly!
+            # Auto-inject @file and @git mentions cleanly (workspace-contained & deduplicated)!
             mention_blocks = []
+            seen_mentions = set()
+            cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+            data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             for m in re.finditer(r"@([A-Za-z0-9_./\\-]+)", user_text):
                 tok = m.group(1)
+                if tok in seen_mentions:
+                    continue
+                seen_mentions.add(tok)
                 if tok == "git" and os.path.isdir(workdir):
-                    st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=8)
-                    df = subprocess.run(["git", "diff"], cwd=workdir, capture_output=True, text=True, timeout=8)
-                    mention_blocks.append(f"[@git]\n{st.stdout.strip()}\n{df.stdout[:6000]}")
+                    try:
+                        st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
+                        df = subprocess.run(["git", "diff"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
+                        mention_blocks.append(f"[@git]\n{st.stdout.strip()}\n{df.stdout[:6000]}")
+                    except (FileNotFoundError, subprocess.TimeoutExpired, Exception) as exc:
+                        mention_blocks.append(f"[@git unavailable: {type(exc).__name__}]")
                 else:
-                    fp = resolve_path(tok, workdir)
-                    if os.path.isfile(fp) and os.path.getsize(fp) <= 200 * 1024:
-                        try:
-                            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                    try:
+                        fp = resolve_path(tok, workdir)
+                        fp_real = os.path.realpath(os.path.abspath(fp))
+                        if fp_real == cfg_real or fp_real.startswith(data_real + os.sep) or not _is_within_workdir(fp_real, workdir):
+                            continue
+                        if os.path.isfile(fp_real) and os.path.getsize(fp_real) <= 200 * 1024:
+                            with open(fp_real, "r", encoding="utf-8", errors="replace") as f:
                                 mention_blocks.append(f"[@{tok}]\n{compact_text(f.read(), 8000)}")
-                        except Exception:
-                            pass
+                    except Exception:
+                        continue
             if mention_blocks:
                 attachments.append({"kind": "text", "orig_name": "@mentions", "extracted_text": "\n\n".join(mention_blocks)})
 

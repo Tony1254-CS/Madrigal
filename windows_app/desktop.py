@@ -6,6 +6,8 @@ Hardened with exclusive localhost binding, per-launch auth token, and zero-sleep
 """
 
 import concurrent.futures
+import ctypes
+import json
 import os
 import secrets
 import socket
@@ -99,11 +101,62 @@ def _shutdown_cleanly(server):
         pass
 
 
+_SINGLE_INSTANCE_HANDLE = None
+
+
+def _acquire_single_instance_mutex():
+    """Prevent double-launching Madrigal.exe and corrupting config.json/sessions/browser profile."""
+    global _SINGLE_INSTANCE_HANDLE
+    if os.name != "nt":
+        return True
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, "Local\\MadrigalDesktopSingleInstance")
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            try:
+                ctypes.windll.user32.MessageBoxW(0, "Madrigal is already running.", "Madrigal", 0x40)
+            except Exception:
+                pass
+            return False
+        _SINGLE_INSTANCE_HANDLE = handle
+    except Exception:
+        pass
+    return True
+
+
+def _win_state_path():
+    return os.path.join(DATA_ROOT, "window_state.json")
+
+
+def _load_window_state():
+    try:
+        with open(_win_state_path(), "r", encoding="utf-8") as f:
+            st = json.load(f)
+        w = max(820, min(3840, int(st.get("width", 1340))))
+        h = max(560, min(2160, int(st.get("height", 860))))
+        return w, h
+    except Exception:
+        return 1340, 860
+
+
+def _save_window_state(w, h):
+    try:
+        with open(_win_state_path(), "w", encoding="utf-8") as f:
+            json.dump({"width": int(w), "height": int(h)}, f)
+    except Exception:
+        pass
+
+
 def main():
+    if not _acquire_single_instance_mutex():
+        return
+    if hasattr(madrigal_app, "_housekeep_data_dir"):
+        threading.Thread(target=madrigal_app._housekeep_data_dir, daemon=True, name="madrigal-housekeep").start()
     server, port = bind_and_start_backend()
     base_url = f"http://127.0.0.1:{port}"
     # Server exchanges ?token= once into an HttpOnly; SameSite=Strict cookie and 303-redirects to /
     launch_url = f"{base_url}/?token={madrigal_app.AUTH_TOKEN}"
+    win_w, win_h = _load_window_state()
 
     try:
         import webview
@@ -111,12 +164,23 @@ def main():
         window = webview.create_window(
             "Madrigal",
             url=launch_url,
-            width=1340,
-            height=860,
+            width=win_w,
+            height=win_h,
             min_size=(820, 560),
             background_color="#0b0c0e",
             text_select=True,
         )
+
+        def _on_closing():
+            try:
+                _save_window_state(window.width, window.height)
+            except Exception:
+                pass
+
+        try:
+            window.events.closing += _on_closing
+        except Exception:
+            pass
 
         def _native_pick(initial_dir):
             res = window.create_file_dialog(webview.FOLDER_DIALOG, directory=initial_dir or "")
@@ -127,6 +191,16 @@ def main():
         madrigal_app._NATIVE_FOLDER_PICKER = _native_pick
         webview.start(debug=False)
     except Exception as e:
+        if os.name == "nt":
+            try:
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    f"Embedded WebView2 failed to start:\n{e}\n\nOpening Madrigal in your default browser instead.",
+                    "Madrigal",
+                    0x30,
+                )
+            except Exception:
+                pass
         print(f"WebView launch failed ({e}); opening in default browser at {base_url}")
         import webbrowser
 

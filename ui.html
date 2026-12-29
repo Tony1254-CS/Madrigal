@@ -5444,6 +5444,30 @@
     checkHealth();
   };
 
+  // Global error boundary: surface uncaught UI errors with Copy / Reload recovery instead of silent freeze
+  function _showUiErrorToast(msg, src) {
+    try {
+      fetch("/api/log", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ message: String(msg || ""), source: String(src || "ui") }) }).catch(() => {});
+    } catch {}
+    let t = document.getElementById("uiErrToast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "uiErrToast";
+      t.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;max-width:380px;background:#2a1719;border:1px solid rgba(248,113,113,0.45);color:#fecaca;border-radius:12px;padding:10px 12px;font-size:12px;box-shadow:0 16px 40px rgba(0,0,0,0.55);display:flex;flex-direction:column;gap:8px;";
+      document.body.appendChild(t);
+    }
+    const clean = String(msg || "Unexpected UI error").slice(0, 220);
+    t.innerHTML = `<div style="font-weight:600;color:#fca5a5;">UI Error</div><div style="opacity:0.9;word-break:break-word;">${esc(clean)}</div><div style="display:flex;gap:6px;justify-content:flex-end;"><button type="button" id="ueCopy" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:transparent;color:#fee2e2;cursor:pointer;font-size:11px;">Copy</button><button type="button" id="ueReload" style="padding:4px 8px;border-radius:6px;border:none;background:#dc2626;color:#fff;cursor:pointer;font-size:11px;">Reload UI</button><button type="button" id="ueClose" style="padding:4px 6px;border-radius:6px;border:none;background:transparent;color:#fca5a5;cursor:pointer;font-size:11px;">✕</button></div>`;
+    const cp = document.getElementById("ueCopy");
+    if (cp) cp.onclick = () => { try { navigator.clipboard.writeText(`${src || "ui"}: ${msg}`); cp.textContent = "Copied"; } catch {} };
+    const rl = document.getElementById("ueReload");
+    if (rl) rl.onclick = () => window.location.reload();
+    const cl = document.getElementById("ueClose");
+    if (cl) cl.onclick = () => t.remove();
+  }
+  window.addEventListener("error", (ev) => _showUiErrorToast(ev?.message || ev?.error, ev?.filename ? `${ev.filename}:${ev.lineno}` : "window.error"));
+  window.addEventListener("unhandledrejection", (ev) => _showUiErrorToast(ev?.reason?.message || ev?.reason, "unhandledrejection"));
+
   (async () => { await loadProviderPresets(); cfg = await api("/api/config"); syncModelBtn(); syncPermBtn(); $("workdirInput").value = cfg.default_workdir || "D:\\colab"; await switchMode(mode); checkHealth(); })();
 })();
 </script>
