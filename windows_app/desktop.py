@@ -172,10 +172,28 @@ def main():
         )
 
         def _on_closing():
+            # Warn before closing if an agent task is still actively running
+            try:
+                running_cnt = 0
+                with madrigal_app.JOBS_LOCK:
+                    running_cnt = sum(1 for v in madrigal_app.JOBS.values() if v.get("status") == "running")
+                if running_cnt > 0 and os.name == "nt":
+                    # MB_YESNO (0x04) | MB_ICONQUESTION (0x20) -> IDYES == 6
+                    ans = ctypes.windll.user32.MessageBoxW(
+                        0,
+                        f"{running_cnt} agent task(s) are still running.\nClose Madrigal anyway?",
+                        "Madrigal",
+                        0x24,
+                    )
+                    if ans != 6:
+                        return False
+            except Exception:
+                pass
             try:
                 _save_window_state(window.width, window.height)
             except Exception:
                 pass
+            return True
 
         try:
             window.events.closing += _on_closing

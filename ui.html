@@ -2500,6 +2500,18 @@
           <div class="set-card">
             <div class="set-card-row">
               <div>
+                <div class="set-label">Storage &amp; Cache</div>
+                <div class="set-desc" id="storageStatsTxt">Checking disk usage…</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="clean-act" id="refreshStorageBtn" style="padding:5px 10px;">Refresh</button>
+                <button type="button" class="clean-act primary" id="cleanStorageBtn" style="padding:5px 11px;">Clean Cache</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-card">
+            <div class="set-card-row">
+              <div>
                 <div class="set-label">Raw Config Inspection</div>
                 <div class="set-desc">Copy current configuration JSON (API keys masked) for debugging or backup.</div>
               </div>
@@ -3311,8 +3323,20 @@
     const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 130;
     box.innerHTML = "";
     const toolMap = {}; for (const m of msgs) if (m.role === "tool") toolMap[m.tool_call_id] = m;
+    // Window long sessions to keep WebView2 renderer fast (default last 50 messages)
+    const _winLimit = (activeSession._showAllMsgs) ? msgs.length : 50;
+    const startIdx = Math.max(0, msgs.length - _winLimit);
+    if (startIdx > 0) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "clean-act";
+      moreBtn.style.cssText = "align-self:center;margin:6px auto 12px;padding:6px 14px;border-radius:999px;font-size:11.5px;color:var(--muted);border:1px solid var(--border);background:var(--surface);cursor:pointer;";
+      moreBtn.textContent = `Show earlier messages (${startIdx} hidden)`;
+      moreBtn.onclick = () => { activeSession._showAllMsgs = true; lastMsgKey = ""; renderMessages(true); };
+      box.appendChild(moreBtn);
+    }
 
-    for (let mi = 0; mi < msgs.length; mi++) {
+    for (let mi = startIdx; mi < msgs.length; mi++) {
       const m = msgs[mi];
       if (m.role === "tool" || m.hidden_obs) continue;
       if (m.role === "info") {
@@ -5467,6 +5491,26 @@
   }
   window.addEventListener("error", (ev) => _showUiErrorToast(ev?.message || ev?.error, ev?.filename ? `${ev.filename}:${ev.lineno}` : "window.error"));
   window.addEventListener("unhandledrejection", (ev) => _showUiErrorToast(ev?.reason?.message || ev?.reason, "unhandledrejection"));
+
+  // Storage usage & one-click cleanup inside Settings
+  async function refreshStorageStats() {
+    const el = $("storageStatsTxt");
+    if (!el) return;
+    try {
+      const st = await api("/api/storage");
+      const mb = (b) => `${(Number(b || 0) / (1024 * 1024)).toFixed(1)} MB`;
+      el.textContent = `Uploads ${mb(st.uploads_bytes)} · Checkpoints ${mb(st.checkpoints_bytes)} · Sessions ${mb(st.sessions_bytes)} · Logs ${mb(st.logs_bytes)} · Browser ${mb(st.browser_profile_bytes)}`;
+    } catch (e) { el.textContent = `Storage check failed: ${e.message}`; }
+  }
+  if ($("refreshStorageBtn")) $("refreshStorageBtn").onclick = refreshStorageStats;
+  if ($("cleanStorageBtn")) $("cleanStorageBtn").onclick = async () => {
+    try {
+      const r = await api("/api/storage/clean", { method: "POST", headers: {"Content-Type":"application/json"}, body: "{}" });
+      if ($("setFootStatus")) $("setFootStatus").textContent = `Cleaned ${r.removed || 0} old file(s)${r.whisper_unloaded ? " & unloaded Whisper" : ""}.`;
+      await refreshStorageStats();
+    } catch (e) { if ($("setFootStatus")) $("setFootStatus").textContent = e.message; }
+  };
+  if ($("settingsBtn")) $("settingsBtn").addEventListener("click", () => setTimeout(refreshStorageStats, 80));
 
   (async () => { await loadProviderPresets(); cfg = await api("/api/config"); syncModelBtn(); syncPermBtn(); $("workdirInput").value = cfg.default_workdir || "D:\\colab"; await switchMode(mode); checkHealth(); })();
 })();

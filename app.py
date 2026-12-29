@@ -1255,12 +1255,90 @@ def get_ssl_context():
         return ssl.create_default_context()
 
 
+_DPAPI_PREFIX = "dpapi:"
+
+
+def _dpapi_encrypt(plaintext):
+    """Encrypt secret string with Windows DPAPI (user-scoped). Falls back to plaintext on non-Windows."""
+    s = str(plaintext or "")
+    if not s or s.startswith(_DPAPI_PREFIX) or os.name != "nt":
+        return s
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        raw = s.encode("utf-8")
+        in_blob = DATA_BLOB(len(raw), ctypes.create_string_buffer(raw, len(raw)))
+        out_blob = DATA_BLOB()
+        ok = ctypes.windll.crypt32.CryptProtectData(
+            ctypes.byref(in_blob), "Madrigal", None, None, None, 0x01, ctypes.byref(out_blob)
+        )
+        if not ok:
+            return s
+        try:
+            enc = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+        return _DPAPI_PREFIX + base64.b64encode(enc).decode("ascii")
+    except Exception:
+        return s
+
+
+def _dpapi_decrypt(value):
+    s = str(value or "")
+    if not s.startswith(_DPAPI_PREFIX) or os.name != "nt":
+        return s
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        enc = base64.b64decode(s[len(_DPAPI_PREFIX):])
+        in_blob = DATA_BLOB(len(enc), ctypes.create_string_buffer(enc, len(enc)))
+        out_blob = DATA_BLOB()
+        ok = ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
+        )
+        if not ok:
+            return ""
+        try:
+            dec = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+        return dec.decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def _transform_config_secrets(cfg, fn):
+    out = dict(cfg or {})
+    for k in ("api_key", "remote_linux_token"):
+        if out.get(k):
+            out[k] = fn(out[k])
+    profs = out.get("provider_profiles")
+    if isinstance(profs, dict):
+        new_profs = {}
+        for pk, pv in profs.items():
+            if isinstance(pv, dict) and pv.get("api_key"):
+                pv = dict(pv)
+                pv["api_key"] = fn(pv["api_key"])
+            new_profs[pk] = pv
+        out["provider_profiles"] = new_profs
+    return out
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 cfg.update(json.load(f))
+            cfg = _transform_config_secrets(cfg, _dpapi_decrypt)
         except Exception as exc:
             # Never silently overwrite a corrupt config.json — preserve a timestamped backup first.
             bak = f"{CONFIG_PATH}.corrupt.{int(time.time())}"
@@ -1470,7 +1548,7 @@ def save_config(new_cfg, restrict_keys=False):
                     merged_profs[pk] = npv
             incoming["provider_profiles"] = merged_profs
         cfg.update(incoming)
-        _atomic_write_json(CONFIG_PATH, cfg, indent=2)
+        _atomic_write_json(CONFIG_PATH, _transform_config_secrets(cfg, _dpapi_encrypt), indent=2)
     return cfg
 
 
@@ -2280,6 +2358,7 @@ def scheduler_loop():
     while True:
         time.sleep(15)
         try:
+            _maybe_unload_idle_whisper()
             now = time.time()
             items = load_schedules()
             due = [sc for sc in items if sc.get("enabled", True) and now >= float(sc.get("next_run", 0))]
