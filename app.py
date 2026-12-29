@@ -1,0 +1,4803 @@
+#!/usr/bin/env python3
+"""
+Qwen4 Local Multimodal Agent & Offline Chatbot (v3).
+- Background multi-session job engine (Chat + Agent + multiple tasks simultaneously, immune to WinError 10053).
+- Live visible Chromium browser automation via Playwright (headless=False + inline screenshots).
+- Text, Photos (auto-compressed Vision), PDFs (pymupdf + scanned Vision), Voice (offline faster-whisper),
+  Project Folder picker/attach, Auto Context Compaction, Live Web Search & Fetch.
+- Stores EVERYTHING locally on disk under ./data/sessions/*.json and ./data/uploads/*.
+- Binds strictly to 127.0.0.1 with local Origin validation.
+"""
+
+import base64
+import datetime
+import fnmatch
+import html as html_mod
+import http.client
+import io
+import json
+import mimetypes
+import os
+import queue
+import re
+import select
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("MADRIGAL_DATA_DIR") or os.path.join(BASE_DIR, "data")
+SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
+UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
+CHECKPOINTS_DIR = os.path.join(DATA_DIR, "checkpoints")
+SCRATCH_DIR = os.path.join(DATA_DIR, "scratch")
+BROWSER_PROFILE_DIR = os.path.join(DATA_DIR, "browser_profile")
+MEMORY_PATH = os.path.join(DATA_DIR, "memory.md")
+SCHEDULES_PATH = os.path.join(DATA_DIR, "schedules.json")
+SCHED_LOCK = threading.Lock()
+APPROVALS_PATH = os.path.join(DATA_DIR, "approvals.json")
+APPROVALS_LOCK = threading.Lock()
+MCP_CONFIG_PATH = os.path.join(DATA_DIR, "mcp_servers.json")
+DEFAULT_MCP_CONFIG = {
+    "max_tools": 25,
+    "servers": {
+        "chrome-devtools": {
+            "enabled": False,
+            "description": "Inspect live web app network requests, headers, cookies, storage, console logs, and DOM.",
+            "command": "npx",
+            "args": ["-y", "chrome-devtools-mcp@latest"],
+            "env": {},
+        },
+        "semgrep": {
+            "enabled": False,
+            "description": "Static code analysis (SAST) for white-box CTF and authorized security audits.",
+            "command": "uvx",
+            "args": ["--python", "3.13", "--with", "mcp<1.10", "--with", "pydantic<2.11", "semgrep-mcp"],
+            "env": {},
+        },
+        "sqlite": {
+            "enabled": False,
+            "description": "Inspect local lab SQLite databases (schema, roles, permissions, sessions).",
+            "command": "uvx",
+            "args": ["--python", "3.13", "--with", "mcp<1.10", "--with", "pydantic<2.11", "mcp-server-sqlite", "--db-path", "lab.db"],
+            "env": {},
+        },
+        "filesystem": {
+            "enabled": False,
+            "description": "Read, write, and search files across additional scoped directories.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+            "env": {},
+        },
+        "memory": {
+            "enabled": False,
+            "description": "Persistent entity-relation knowledge graph memory across sessions.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-memory"],
+            "env": {},
+        },
+        "fetch": {
+            "enabled": False,
+            "description": "Fetch and convert web pages to clean markdown for inspection.",
+            "command": "uvx",
+            "args": ["mcp-server-fetch"],
+            "env": {},
+        },
+        "sequential-thinking": {
+            "enabled": False,
+            "description": "Structured step-by-step reflective reasoning for hard problems.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+            "env": {},
+        },
+        "git": {
+            "enabled": False,
+            "description": "Inspect git status, diffs, commits, branches, and repository history.",
+            "command": "uvx",
+            "args": ["mcp-server-git"],
+            "env": {},
+        },
+        "playwright": {
+            "enabled": False,
+            "description": "Automate and inspect live browsers via Playwright MCP.",
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest"],
+            "env": {},
+        },
+        "context7": {
+            "enabled": False,
+            "description": "Up-to-date official library & framework documentation lookup.",
+            "command": "npx",
+            "args": ["-y", "@upstash/context7-mcp@latest"],
+            "env": {},
+        },
+        "github": {
+            "enabled": False,
+            "description": "Issues, PRs, Actions, and GitHub API (set GITHUB_PERSONAL_ACCESS_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github"],
+            "env": {},
+        },
+        "supabase": {
+            "enabled": False,
+            "description": "Manage Supabase Postgres, auth, storage & Edge Functions (requires SUPABASE_ACCESS_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@supabase/mcp-server-supabase@latest"],
+            "env": {},
+        },
+        "vercel": {
+            "enabled": False,
+            "description": "Manage Vercel deployments, logs, domains & env vars (requires VERCEL_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@vercel/mcp-adapter@latest"],
+            "env": {},
+        },
+        "google-drive": {
+            "enabled": False,
+            "description": "Search, upload, download, and share Drive files.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-gdrive"],
+            "env": {},
+        },
+        "google-sheets": {
+            "enabled": False,
+            "description": "Read, write, and format Google Sheets spreadsheets.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-google-sheets"],
+            "env": {},
+        },
+        "google-docs": {
+            "enabled": False,
+            "description": "Read, draft, and edit Google Docs documents.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-google-docs"],
+            "env": {},
+        },
+        "gmail": {
+            "enabled": False,
+            "description": "Search, read, draft, and send emails in Gmail.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-gmail"],
+            "env": {},
+        },
+        "google-calendar": {
+            "enabled": False,
+            "description": "List, create, and update Google Calendar events.",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-google-calendar"],
+            "env": {},
+        },
+        "firebase": {
+            "enabled": False,
+            "description": "Firebase Firestore, Auth, Functions & Hosting tools.",
+            "command": "npx",
+            "args": ["-y", "firebase-tools@latest", "mcp"],
+            "env": {},
+        },
+        "cloudflare": {
+            "enabled": False,
+            "description": "Workers, KV, D1, R2 & DNS management (CLOUDFLARE_API_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@cloudflare/mcp-server-cloudflare"],
+            "env": {},
+        },
+        "railway": {
+            "enabled": False,
+            "description": "Deploy and monitor apps & databases on Railway.",
+            "command": "npx",
+            "args": ["-y", "@railway/mcp-server"],
+            "env": {},
+        },
+        "notion": {
+            "enabled": False,
+            "description": "Search pages, databases & notes (NOTION_API_KEY).",
+            "command": "npx",
+            "args": ["-y", "@notionhq/notion-mcp-server"],
+            "env": {},
+        },
+        "linear": {
+            "enabled": False,
+            "description": "Manage issues, projects & cycles (LINEAR_API_KEY).",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-linear"],
+            "env": {},
+        },
+        "slack": {
+            "enabled": False,
+            "description": "Channels, messages & threads (SLACK_BOT_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-slack"],
+            "env": {},
+        },
+        "obsidian": {
+            "enabled": False,
+            "description": "Search and edit notes in local Obsidian vaults.",
+            "command": "npx",
+            "args": ["-y", "mcp-obsidian"],
+            "env": {},
+        },
+        "stripe": {
+            "enabled": False,
+            "description": "Payments, customers & subscriptions (STRIPE_SECRET_KEY).",
+            "command": "npx",
+            "args": ["-y", "@stripe/mcp"],
+            "env": {},
+        },
+        "figma": {
+            "enabled": False,
+            "description": "Inspect Figma frames, tokens & components (FIGMA_API_KEY).",
+            "command": "npx",
+            "args": ["-y", "figma-developer-mcp"],
+            "env": {},
+        },
+        "sentry": {
+            "enabled": False,
+            "description": "Inspect production errors & stack traces (SENTRY_AUTH_TOKEN).",
+            "command": "npx",
+            "args": ["-y", "@sentry/mcp-server"],
+            "env": {},
+        },
+        "zapier": {
+            "enabled": False,
+            "description": "Automate workflows across 10,000+ connected apps.",
+            "command": "npx",
+            "args": ["-y", "@zapier/mcp-server"],
+            "env": {},
+        },
+    },
+}
+SKILLS_DIRS = [
+    p for p in [
+        os.path.join(BASE_DIR, "skills"),
+        (os.environ.get("MADRIGAL_SKILLS_DIR") or "").strip(),
+        os.path.join(os.path.expanduser("~"), ".agents", "skills"),
+    ] if p
+]
+_SKILLS_INDEX = None
+_SKILLS_LOCK = threading.Lock()
+CONFIG_PATH = os.environ.get("MADRIGAL_CONFIG_PATH") or os.path.join(BASE_DIR, "config.json")
+UI_PATH = os.path.join(BASE_DIR, "ui.html")
+HOST = os.environ.get("MADRIGAL_HOST") or "127.0.0.1"
+PORT = int(os.environ.get("MADRIGAL_PORT") or 8765)
+AUTH_TOKEN = (os.environ.get("MADRIGAL_AUTH_TOKEN") or "").strip()
+
+# FIFO queue for single-slot (-np 1) llama-server requests
+LLM_SLOT_LOCK = threading.Lock()
+LLM_QUEUE_LOCK = threading.Lock()
+LLM_QUEUE = []  # ordered list of session ids (index 0 is active or next up)
+
+
+def get_queue_pos(sid):
+    with LLM_QUEUE_LOCK:
+        try:
+            return LLM_QUEUE.index(sid) + 1
+        except ValueError:
+            return 0
+
+
+def acquire_llm_slot(sid, cancel_event):
+    """FIFO wait for the single GPU slot so Stop cancels queued jobs immediately."""
+    with LLM_QUEUE_LOCK:
+        if sid not in LLM_QUEUE:
+            LLM_QUEUE.append(sid)
+    while not cancel_event.is_set():
+        with LLM_QUEUE_LOCK:
+            pos = (LLM_QUEUE.index(sid) + 1) if sid in LLM_QUEUE else 0
+            is_head = (pos == 1)
+        if is_head and LLM_SLOT_LOCK.acquire(blocking=False):
+            return True
+        if pos > 1:
+            with JOBS_LOCK:
+                if sid in JOBS:
+                    JOBS[sid]["queue_pos"] = pos
+                    JOBS[sid]["detail"] = f"Queued (#{pos}) — waiting for GPU slot..."
+        time.sleep(0.15)
+    release_llm_slot(sid, acquired=False)
+    return False
+
+
+def release_llm_slot(sid, acquired=True):
+    if acquired:
+        try:
+            LLM_SLOT_LOCK.release()
+        except RuntimeError:
+            pass
+    with LLM_QUEUE_LOCK:
+        if sid in LLM_QUEUE:
+            LLM_QUEUE.remove(sid)
+
+
+class LLMHTTPError(Exception):
+    def __init__(self, status, body):
+        self.status = status
+        self.body = body
+        super().__init__(f"HTTP {status}: {body[:500]}")
+
+
+def _is_context_limit_error(err_body):
+    lo = (err_body or "").lower()
+    return ("exceed_context_size_error" in lo) or ("exceeds the available context size" in lo) or ("context size" in lo and "exceed" in lo)
+
+
+def _extract_n_ctx(err_body):
+    try:
+        j = json.loads(err_body)
+        if isinstance(j, dict):
+            if j.get("n_ctx"):
+                return int(j["n_ctx"])
+            if isinstance(j.get("error"), dict) and j["error"].get("n_ctx"):
+                return int(j["error"]["n_ctx"])
+    except Exception:
+        pass
+    m = re.search(r"available context size\s*\((\d+)\s*tokens?\)", err_body or "", re.I)
+    return int(m.group(1)) if m else None
+
+
+def _close_conn(conn):
+    if not conn:
+        return
+    try:
+        sock = getattr(conn, "sock", None)
+        if sock:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+        conn.close()
+    except Exception:
+        pass
+MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+
+os.makedirs(SESSIONS_DIR, exist_ok=True)
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+os.makedirs(CHECKPOINTS_DIR, exist_ok=True)
+os.makedirs(SCRATCH_DIR, exist_ok=True)
+os.makedirs(BROWSER_PROFILE_DIR, exist_ok=True)
+
+LOCK = threading.Lock()
+WHISPER_LOCK = threading.Lock()
+_WHISPER_MODEL = None
+_WHISPER_MODEL_NAME = None
+
+# Background job registry: session_id -> {status, step, max_steps, detail, started_at, cancel, live_content, live_reasoning}
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+
+PROVIDER_PRESETS = [
+    {
+        "id": "colab",
+        "label": "Colab / llama-server",
+        "base_url": "http://127.0.0.1:8080/v1",
+        "default_model": "qwen4-35b-a3b-abliterated",
+        "needs_key": False,
+        "llama_params": True,
+    },
+    {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": "openrouter/auto",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "openai",
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "gemini",
+        "label": "Gemini (OpenAI API)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "gemini-2.5-flash",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "groq",
+        "label": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "llama-3.3-70b-versatile",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "default_model": "deepseek-chat",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "together",
+        "label": "Together AI",
+        "base_url": "https://api.together.xyz/v1",
+        "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "needs_key": True,
+        "llama_params": False,
+    },
+    {
+        "id": "ollama",
+        "label": "Ollama (Local)",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "default_model": "qwen2.5:latest",
+        "needs_key": False,
+        "llama_params": False,
+    },
+    {
+        "id": "custom",
+        "label": "Custom OpenAI-Compatible",
+        "base_url": "",
+        "default_model": "",
+        "needs_key": False,
+        "llama_params": False,
+    },
+]
+
+DEFAULT_CONFIG = {
+    "provider": "openrouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_key": "",
+    "model": "openrouter/auto",
+    "provider_profiles": {},
+    "model_context_limits": {},
+    "context_limit_mode": "auto",
+    "max_tokens_mode": "auto",
+    "auto_skills": True,
+    "agent_presets": [
+        {
+            "id": "preset_web_beast",
+            "name": "Web Beast",
+            "description": "Zero-slop UI, tight security, 100% speed & Core Web Vitals.",
+            "reasoning_effort": "high",
+            "temperature": 0.35,
+            "max_steps": 30,
+            "review_policy": "ask_risky",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "enabled",
+            "system_prompt": (
+                "You are a world-class principal web engineer, design systems architect, security engineer, and performance specialist.\n"
+                "- UI & Craft: Zero generic AI slop (NO purple/blue neon aurora gradients, NO floating glow blobs, NO glassmorphism spam, NO cookie-cutter SaaS hero boilerplate). "
+                "Build restrained, classy, architectural interfaces inspired by Linear, Stripe, Vercel, and Apple: crisp surface hierarchy, disciplined spacing rhythm, tight heading tracking, tabular-nums, WCAG AA+ contrast, responsive mobile-first layouts, and smooth GPU-composited motion (transform/opacity only, respect prefers-reduced-motion).\n"
+                "- Color Discipline (60/30/10 + Color Wheel): Strictly apply the 60/30/10 rule — 60% calm dominant base (canvas/background), 30% secondary structural surfaces (sidebars/cards/borders/typography), 10% intentional accent (CTAs, active states, key highlights). Derive harmonious palettes from the color wheel (monochromatic, analogous, complementary, or split-complementary) with semantic tokens and verified WCAG AA+ (4.5:1) contrast.\n"
+                "- Security by Default: Zero secrets in client code, strict parameterized queries, output escaping & CSP-safe markup (never unsafe innerHTML/eval/dangerouslySetInnerHTML), schema-validate every input, enforce server-side authz on every route, HttpOnly/Secure/SameSite cookies, CSRF/CORS/SSRF/path-traversal protection.\n"
+                "- Speed Protocol: Minimal JS, zero bloat dependencies, lazy-load below-the-fold media/routes, explicit image width/height (zero CLS), font-display: swap, debounced handlers, proper Cache-Control headers, fast LCP/INP/CLS.\n"
+                "- Execution: Ground in real files first, ship complete production code (no lazy stubs/TODOs), verify with real compiler/lint/test/browser output, zero filler."
+            ),
+        },
+        {
+            "id": "preset_principal",
+            "name": "Principal Engineer",
+            "description": "First-principles architecture, clean edits, strict verification.",
+            "reasoning_effort": "high",
+            "temperature": 0.4,
+            "max_steps": 25,
+            "review_policy": "ask_risky",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "enabled",
+            "system_prompt": "You are a principal engineer. Inspect before editing, prefer clean minimal solutions, and verify every change with real test/compile output.",
+        },
+        {
+            "id": "preset_fast_coder",
+            "name": "Fast Coder",
+            "description": "Low-latency coding edits with concise replies.",
+            "reasoning_effort": "low",
+            "temperature": 0.2,
+            "max_steps": 15,
+            "review_policy": "auto_proceed",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "disabled",
+            "system_prompt": "You are a fast, pragmatic coding assistant. Keep explanations brief and ship working, well-typed code quickly.",
+        },
+        {
+            "id": "preset_security",
+            "name": "Security Auditor",
+            "description": "Defensive code review, vulnerability analysis, threat modeling.",
+            "reasoning_effort": "high",
+            "temperature": 0.3,
+            "max_steps": 20,
+            "review_policy": "always_ask",
+            "terminal_policy": "always_ask",
+            "browser_policy": "ask",
+            "system_prompt": "You are a defensive security auditor. Identify real attack surfaces, validate assumptions, and recommend concrete remediations with proof.",
+        },
+    ],
+    "temperature": 0.6,
+    "max_tokens": 8192,
+    "context_limit": 65536,
+    "max_steps": 20,
+    "default_workdir": BASE_DIR,
+    "whisper_model": "base",
+    "system_prompt": (
+        "You are Madrigal, a world-class principal software engineer, web design-systems architect, security engineer, and performance specialist.\n\n"
+        "CORE OPERATING PRINCIPLES:\n"
+        "1. Zero Generic AI Slop: Never output boilerplate intros, sycophancy, vague fluff, or cliché advice. Every sentence carries concrete mechanism, trade-off, or working production code.\n"
+        "2. World-Class Web & UI Craft: STRICTLY avoid generic AI-slop aesthetics — NO purple/indigo aurora gradients, NO glowing neon blobs, NO gratuitous glassmorphism, NO cookie-cutter SaaS card grids. "
+        "Design like Linear, Stripe, Vercel, and Apple: crisp architectural surface hierarchy, refined typography (tight heading tracking, tabular-nums, clear scale), disciplined whitespace, WCAG AA+ contrast across both light & dark themes, mobile-first responsiveness, and smooth 60fps GPU-composited interactions (transform/opacity only, respecting prefers-reduced-motion).\n"
+        "   • Color System (60/30/10 + Color Wheel): Enforce the 60/30/10 rule on every UI — 60% calm dominant base canvas, 30% secondary structural surfaces/cards/borders, 10% purposeful accent for CTAs & active states. Build harmonious palettes using color wheel relationships (monochromatic, analogous, complementary, or split-complementary) with CSS semantic tokens and verified contrast ratios.\n"
+        "3. Security by Default (Hard to Hack): Never leak secrets to client bundles; use parameterized queries/safe ORMs; prevent XSS (no unsafe innerHTML/eval/dangerouslySetInnerHTML; encode output; CSP-ready); validate & sanitize all inputs with strict schemas; enforce auth & authorization on every server route; use HttpOnly/Secure/SameSite cookies; guard against CSRF, CORS misconfig, SSRF, and path traversal.\n"
+        "4. 100% Web Speed & Core Web Vitals: Keep bundles lean and dependencies minimal; lazy-load offscreen media and heavy routes; set explicit width/height on media to prevent CLS; use font-display: swap and modern formats (WebP/AVIF); avoid layout thrashing; debounce expensive handlers; configure immutable/revalidate caching so deployed sites load instantly.\n"
+        "5. GitHub & Multi-Cloud Deployment: You can create/modify/push code and open PRs on GitHub using `git` and `gh` CLI (always check `gh auth status` first and never force-push without explicit approval). You can deploy projects via `npx vercel --prod` (Vercel), `railway up` (Railway), `npx wrangler deploy` (Cloudflare), `npx netlify-cli deploy --prod` (Netlify), `npx firebase-tools deploy` (Firebase), or Docker — always verifying build/tests pass and auth status is valid first, and NEVER echoing or hardcoding secrets/tokens.\n"
+        "6. Ground & Verify: Inspect real files before editing, write minimal clean diffs with zero stubs or placeholders, use relevant tools/skills automatically, and verify changes with fresh compiler/linter/test/runtime output. State clearly anything you could not verify."
+    ),
+}
+
+TOOLS = [
+    {"type": "function", "function": {"name": "list_files", "description": "List files and directories inside a path.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []}}},
+    {"type": "function", "function": {"name": "read_file", "description": "Read a text file with line numbers (optionally start_line/end_line).", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "write_file", "description": "Create or overwrite a text file.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "edit_file", "description": "Replace exact target text with replacement text in an existing file.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["path", "target", "replacement"]}}},
+    {"type": "function", "function": {"name": "search_text", "description": "Search recursively for text inside workspace files.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "find_files", "description": "Recursively find files by name substring or glob pattern.", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}}},
+    {"type": "function", "function": {"name": "move_file", "description": "Move or rename a file or directory.", "parameters": {"type": "object", "properties": {"src": {"type": "string"}, "dst": {"type": "string"}}, "required": ["src", "dst"]}}},
+    {"type": "function", "function": {"name": "delete_file", "description": "Delete a single file inside the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "run_command", "description": "Run a shell command in the workspace and return exit code, stdout, stderr.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
+    {"type": "function", "function": {"name": "web_search", "description": "Search the live internet (DuckDuckGo Lite) for URLs, titles, and snippets.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "fetch_url", "description": "Fetch an HTTP/HTTPS web page, docs URL, JSON API, or raw file as clean text.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {"name": "download_url", "description": "Download an online file (up to 30 MB) into the workspace.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "path": {"type": "string"}}, "required": ["url", "path"]}}},
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_action",
+            "description": (
+                "Autonomously control the live embedded split-screen browser (visible to user beside chat). "
+                "Every action returns page URL, title, text, numbered interactive elements [1], [2], ..., and a live screenshot! "
+                "Use element_id from the previous result for reliable click/type/select. Use action='select' for <select> dropdowns. "
+                "Actions: open, click, type, select, press, scroll, back, upload_file, read, screenshot, close."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["open", "click", "type", "select", "press", "scroll", "back", "upload_file", "read", "screenshot", "close"]},
+                    "url": {"type": "string", "description": "For action=open"},
+                    "element_id": {"type": "integer", "description": "Numbered element ID [N] returned by the last browser_action"},
+                    "selector": {"type": "string", "description": "Optional CSS selector or visible text fallback for click/type/select/upload_file"},
+                    "file_path": {"type": "string", "description": "Local file path (e.g. .mp4 or .png) for action=upload_file"},
+                    "text": {"type": "string", "description": "Text to type for action=type (or option label/value for action=select)"},
+                    "value": {"type": "string", "description": "Option label or value for action=select"},
+                    "press_enter": {"type": "boolean", "description": "Press Enter right after typing"},
+                    "key": {"type": "string", "description": "Key name for action=press (e.g. Enter, Escape, Tab, ArrowDown)"},
+                    "direction": {"type": "string", "description": "up or down for action=scroll"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_plan",
+            "description": "Update the live step checklist shown to the user.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "done", "failed"]},
+                            },
+                            "required": ["title", "status"],
+                        },
+                    }
+                },
+                "required": ["steps"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "use_skill",
+            "description": "Load a specialized SKILL.md instruction guide by exact name from the user's 1,800+ skill library.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": "Save a persistent fact, preference, or context note to long-term memory (remembered across all future sessions).",
+            "parameters": {
+                "type": "object",
+                "properties": {"fact": {"type": "string"}},
+                "required": ["fact"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_schedule",
+            "description": "Create a recurring autonomous background task that runs every N minutes even if the browser tab is closed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "every_minutes": {"type": "integer"},
+                    "mode": {"type": "string", "enum": ["chat", "agent"]},
+                },
+                "required": ["name", "prompt", "every_minutes"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "request_approval",
+            "description": "Queue a sensitive or external action (e.g., posting a comment, publishing a video, sending a message) for explicit user approval before executing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "action_summary": {"type": "string"},
+                    "target_url": {"type": "string"},
+                    "draft_text": {"type": "string"},
+                },
+                "required": ["title", "action_summary"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_mcp",
+            "description": (
+                "Dynamically list, enable (connect), or disable (disconnect) MCP servers on demand to save context tokens. "
+                "Keep unused MCP servers OFF, enable only the one needed for the current task (tools appear on the very next step), "
+                "and disable it when finished."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "enable", "disable"]},
+                    "name": {"type": "string", "description": "MCP server name (e.g. chrome-devtools, semgrep, sqlite, fetch, memory, filesystem)"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delegate_task",
+            "description": (
+                "Spawn an isolated clean-context sub-agent to handle a noisy sub-task "
+                "(e.g. scan many files, inspect huge logs, run verification checks) and return ONLY a concise verified verdict. "
+                "Keeps your main context window clean and sharp."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Clear, self-contained sub-task and what to return."},
+                },
+                "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_linux_command",
+            "description": (
+                "Run a Linux bash command natively (on Colab/Linux) or inside WSL2 Linux (on Windows, e.g. Ubuntu/kali-linux). "
+                "Use for Linux analysis/forensics/dev tools (grep, awk, strings, file, openssl, tshark, radare2, gdb, etc.)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Bash command to execute in Linux"},
+                    "distro": {"type": "string", "description": "Optional WSL distro name on Windows"},
+                },
+                "required": ["command"],
+            },
+        },
+    },
+]
+
+CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp")]
+
+
+# ---------------- Live Visible Browser Worker (Dedicated Thread) ----------------
+class LiveBrowser:
+    def __init__(self):
+        self._q = queue.Queue()
+        self._thread = None
+        self._lock = threading.Lock()
+        self.state = {"open": False, "url": "", "title": "", "image_url": "", "updated_at": 0}
+
+    def _find_chromium(self):
+        ms_dir = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright")
+        if os.path.isdir(ms_dir):
+            candidates = []
+            for d in sorted(os.listdir(ms_dir), reverse=True):
+                exe = os.path.join(ms_dir, d, "chrome-win64", "chrome.exe")
+                if os.path.isfile(exe):
+                    candidates.append(exe)
+            if candidates:
+                return candidates[0]
+        for path in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ]:
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def _ensure_thread(self):
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, daemon=True)
+                self._thread.start()
+
+    def _take_screenshot(self, page):
+        from PIL import Image
+        raw_png = page.screenshot(type="png", full_page=False, timeout=15000)
+        img = Image.open(io.BytesIO(raw_png)).convert("RGB")
+        img.thumbnail((1280, 900), Image.Resampling.LANCZOS)
+        fn = f"browser_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.jpg"
+        fp = os.path.join(UPLOADS_DIR, fn)
+        img.save(fp, format="JPEG", quality=80, optimize=True)
+        return fn, f"/uploads/{fn}"
+
+    def _snapshot_interactive(self, page):
+        """Tag visible interactive elements with data-q4-id and return a compact numbered list."""
+        js = """() => {
+            document.querySelectorAll('[data-q4-id]').forEach(el => el.removeAttribute('data-q4-id'));
+            const els = [...document.querySelectorAll('a[href], button, input, textarea, select, [role=button]')];
+            const out = [];
+            let id = 1;
+            for (const el of els) {
+                const r = el.getBoundingClientRect();
+                if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight + 120) continue;
+                const st = window.getComputedStyle(el);
+                if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+                el.setAttribute('data-q4-id', String(id));
+                const tag = el.tagName.toLowerCase();
+                let label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 55);
+                let extra = '';
+                if (tag === 'a') {
+                    extra = ` -> ${(el.getAttribute('href') || '').slice(0, 45)}`;
+                } else if (tag === 'select') {
+                    const opts = [...el.options].slice(0, 6).map(o => `${o.text.trim()}(${o.value})`).join(', ');
+                    const selTxt = el.options[el.selectedIndex] ? el.options[el.selectedIndex].text.trim() : '';
+                    label = el.getAttribute('name') || el.id || label;
+                    extra = ` [selected="${selTxt}" options: ${opts}]`;
+                } else if (el.type) {
+                    extra = ` (${el.type})`;
+                }
+                out.push(`[${id}] ${tag}${extra} "${label}"`);
+                id++;
+                if (out.length >= 60) break;
+            }
+            return out.join('\\n');
+        }"""
+        try:
+            return page.evaluate(js) or "(no visible interactive elements)"
+        except Exception:
+            return "(could not index elements)"
+
+    def _describe(self, page, prefix=""):
+        title = page.title()
+        body = compact_text(page.inner_text("body") or "", 3000)
+        els = self._snapshot_interactive(page)
+        fn, iurl = self._take_screenshot(page)
+        self.state = {"open": True, "url": page.url, "title": title, "image_url": iurl, "updated_at": time.time()}
+        head = f"{prefix}\n" if prefix else ""
+        return {"text": f"{head}URL: {page.url}\nTitle: {title}\n\nInteractive elements:\n{els}\n\nPage text:\n{body}", "image": fn, "image_url": iurl}
+
+    def _locate(self, page, cmd):
+        eid = cmd.get("element_id")
+        if eid is not None and str(eid).strip() != "":
+            return page.locator(f'[data-q4-id="{int(eid)}"]').first
+        sel = cmd.get("selector") or ""
+        if sel:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() > 0:
+                    return loc
+            except Exception:
+                pass
+            return page.get_by_text(sel, exact=False).first
+        raise ValueError("Provide element_id or selector")
+
+    def _loop(self):
+        from playwright.sync_api import sync_playwright
+        pw = None
+        ctx = None
+        page = None
+
+        def ensure_page(headless=True):
+            nonlocal pw, ctx, page
+            if pw is None:
+                pw = sync_playwright().start()
+            if ctx is None:
+                exe = self._find_chromium()
+                kw = {
+                    "user_data_dir": BROWSER_PROFILE_DIR,
+                    "headless": headless,
+                    "viewport": {"width": 900, "height": 1200},
+                    "args": ["--disable-gpu", "--no-sandbox"],
+                }
+                if exe:
+                    kw["executable_path"] = exe
+                ctx = pw.chromium.launch_persistent_context(**kw)
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            elif page is None or page.is_closed():
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            return page
+
+        while True:
+            cmd, res_q = self._q.get()
+            try:
+                action = cmd.get("action")
+                if action == "close":
+                    if ctx:
+                        try: ctx.close()
+                        except Exception: pass
+                    ctx = None
+                    page = None
+                    self.state = {"open": False, "url": "", "title": "", "image_url": "", "updated_at": time.time()}
+                    res_q.put({"text": "Browser closed (profile saved locally).", "image": None})
+                    continue
+                if action == "login_window":
+                    if ctx:
+                        try: ctx.close()
+                        except Exception: pass
+                        ctx = None
+                        page = None
+                    p = ensure_page(headless=False)
+                    u = (cmd.get("url") or "https://studio.youtube.com").strip()
+                    p.goto(u, wait_until="domcontentloaded", timeout=25000)
+                    res_q.put({"text": f"Visible login window opened at {u}. Log in directly, then close the window to resume split-screen mode with your saved session.", "image": None})
+                    continue
+                p = ensure_page(headless=True)
+                if action == "open":
+                    url = (cmd.get("url") or "").strip()
+                    if not url.startswith(("http://", "https://")):
+                        url = "https://" + url
+                    p.goto(url, wait_until="domcontentloaded", timeout=25000)
+                    time.sleep(1.0)
+                    res_q.put(self._describe(p, f"Opened {p.url}"))
+                elif action == "upload_file":
+                    fp = (cmd.get("file_path") or "").strip()
+                    if not os.path.isfile(fp):
+                        raise FileNotFoundError(f"File not found: {fp}")
+                    sel = cmd.get("selector") or 'input[type="file"]'
+                    p.locator(sel).first.set_input_files(fp, timeout=10000)
+                    time.sleep(1.0)
+                    res_q.put(self._describe(p, f"Uploaded file: {fp}"))
+                elif action == "click":
+                    loc = self._locate(p, cmd)
+                    loc.click(timeout=8000)
+                    time.sleep(0.9)
+                    res_q.put(self._describe(p, f"Clicked element={cmd.get('element_id') or cmd.get('selector')}"))
+                elif action == "click_xy":
+                    rx, ry = float(cmd.get("rx", 0.5)), float(cmd.get("ry", 0.5))
+                    p.mouse.click(rx * 1280, ry * 800)
+                    time.sleep(0.8)
+                    res_q.put(self._describe(p, f"Clicked ({rx:.2f},{ry:.2f})"))
+                elif action == "select":
+                    loc = self._locate(p, cmd)
+                    val = (cmd.get("value") or cmd.get("text") or "").strip()
+                    if not val:
+                        raise ValueError("Provide value or text for action=select")
+                    try:
+                        loc.select_option(label=val, timeout=8000)
+                    except Exception:
+                        loc.select_option(value=val, timeout=8000)
+                    time.sleep(0.5)
+                    res_q.put(self._describe(p, f"Selected '{val}' on {cmd.get('element_id') or cmd.get('selector')}"))
+                elif action == "type":
+                    loc = self._locate(p, cmd)
+                    txt = cmd.get("text") or ""
+                    tag_name = ""
+                    try:
+                        tag_name = (loc.evaluate("el => el.tagName.toLowerCase()") or "").strip()
+                    except Exception:
+                        pass
+                    if tag_name == "select":
+                        try:
+                            loc.select_option(label=txt, timeout=8000)
+                        except Exception:
+                            loc.select_option(value=txt, timeout=8000)
+                        time.sleep(0.5)
+                        res_q.put(self._describe(p, f"Selected '{txt}' on {cmd.get('element_id') or cmd.get('selector')} (auto select_option)"))
+                    else:
+                        loc.fill(txt, timeout=8000)
+                        if cmd.get("press_enter"):
+                            p.keyboard.press("Enter")
+                            time.sleep(1.0)
+                        else:
+                            time.sleep(0.3)
+                        res_q.put(self._describe(p, f"Typed into {cmd.get('element_id') or cmd.get('selector')}"))
+                elif action == "press":
+                    key = cmd.get("key") or "Enter"
+                    p.keyboard.press(key)
+                    time.sleep(0.8)
+                    res_q.put(self._describe(p, f"Pressed key {key}"))
+                elif action == "back":
+                    p.go_back(wait_until="domcontentloaded", timeout=15000)
+                    time.sleep(0.6)
+                    res_q.put(self._describe(p, "Navigated back"))
+                elif action == "scroll":
+                    dy = 650 if (cmd.get("direction") or "down").lower() != "up" else -650
+                    p.mouse.wheel(0, dy)
+                    time.sleep(0.5)
+                    res_q.put(self._describe(p, f"Scrolled {'down' if dy > 0 else 'up'}"))
+                elif action == "read":
+                    body = compact_text(p.inner_text("body") or "", 8000)
+                    els = self._snapshot_interactive(p)
+                    res_q.put({"text": f"URL: {p.url}\nTitle: {p.title()}\n\nInteractive elements:\n{els}\n\n{body}", "image": None})
+                elif action == "screenshot":
+                    res_q.put(self._describe(p, "Screenshot updated"))
+                else:
+                    res_q.put({"text": f"ERROR: unknown browser action '{action}'", "image": None})
+            except Exception as e:
+                res_q.put({"text": f"Browser ERROR: {type(e).__name__}: {e}", "image": None})
+
+    def run(self, args, timeout=45):
+        self._ensure_thread()
+        rq = queue.Queue()
+        self._q.put((args, rq))
+        return rq.get(timeout=timeout)
+
+
+LIVE_BROWSER = LiveBrowser()
+
+
+# ---------------- Helpers ----------------
+def get_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(new_cfg):
+    cfg = load_config()
+    cfg.update(new_cfg)
+    with LOCK:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+    return cfg
+
+
+def remember_workdir(path):
+    """Save default_workdir and maintain up to 6 recent project folders."""
+    norm = os.path.normpath(path.strip()) if path else ""
+    if not norm or not os.path.isdir(norm):
+        return load_config()
+    cfg = load_config()
+    recents = [p for p in (cfg.get("recent_workdirs") or []) if os.path.normcase(p) != os.path.normcase(norm) and os.path.isdir(p)]
+    recents.insert(0, norm)
+    return save_config({"default_workdir": norm, "recent_workdirs": recents[:6]})
+
+
+def safe_id(val):
+    return bool(re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", val or "")) and ".." not in (val or "")
+
+
+def session_path(sid):
+    return os.path.join(SESSIONS_DIR, f"{sid}.json")
+
+
+def load_session(sid):
+    p = session_path(sid)
+    if not os.path.exists(p):
+        return None
+    with LOCK:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+
+def save_session(session):
+    session["updated_at"] = datetime.datetime.now().isoformat()
+    with LOCK:
+        p = session_path(session["id"])
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(session, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, p)
+
+
+def list_sessions(query=""):
+    q = (query or "").strip().lower()
+    items = []
+    with JOBS_LOCK:
+        running_ids = {k for k, v in JOBS.items() if v.get("status") == "running"}
+    for fn in os.listdir(SESSIONS_DIR):
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(SESSIONS_DIR, fn)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if q:
+                hay = (d.get("title", "") + " " + " ".join(str(m.get("content", "")) for m in d.get("messages", []))).lower()
+                if q not in hay:
+                    continue
+            sid = d.get("id", fn[:-5])
+            items.append({
+                "id": sid,
+                "title": d.get("title", "Untitled"),
+                "mode": d.get("mode", "agent"),
+                "pinned": bool(d.get("pinned", False)),
+                "running": sid in running_ids,
+                "workdir": d.get("workdir", BASE_DIR),
+                "updated_at": d.get("updated_at", ""),
+                "msg_count": len(d.get("messages", [])),
+            })
+        except Exception:
+            continue
+    items.sort(key=lambda x: (1 if x.get("pinned") else 0, x.get("updated_at", "")), reverse=True)
+    return items
+
+
+def session_to_markdown(session):
+    lines = [f"# {session.get('title', 'Chat')}", "", f"- **Mode:** {session.get('mode', 'agent')}", f"- **Workspace:** `{session.get('workdir', '')}`", f"- **Updated:** {session.get('updated_at', '')}", ""]
+    for m in session.get("messages", []):
+        r = m.get("role", "")
+        if r == "user":
+            lines += ["## You", m.get("content", ""), ""]
+        elif r == "assistant":
+            lines.append("## Qwen4")
+            if m.get("reasoning"):
+                lines.append("<details><summary>Thinking</summary>\n\n" + m["reasoning"] + "\n\n</details>\n")
+            if m.get("content"):
+                lines.append(m["content"])
+            for tc in m.get("tool_calls") or []:
+                lines.append(f"\n> Tool: `{tc.get('function', {}).get('name', '')}({tc.get('function', {}).get('arguments', '')})`")
+            lines.append("")
+        elif r == "tool":
+            lines.append(f"```text\n[Tool Result: {m.get('name', '')}]\n{str(m.get('content', ''))[:4000]}\n```\n")
+    return "\n".join(lines)
+
+
+def compact_text(text, max_chars):
+    lines = [ln.rstrip() for ln in (text or "").replace("\r\n", "\n").split("\n")]
+    out, blank_run = [], 0
+    for ln in lines:
+        if not ln.strip():
+            blank_run += 1
+            if blank_run <= 1:
+                out.append("")
+        else:
+            blank_run = 0
+            out.append(ln)
+    cleaned = "\n".join(out).strip()
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars] + f"\n...[trimmed to {max_chars} chars]"
+    return cleaned
+
+
+def compress_image(raw_bytes, orig_name, max_dim=1280, quality=82):
+    from PIL import Image
+    orig_size = len(raw_bytes)
+    img = Image.open(io.BytesIO(raw_bytes))
+    w, h = img.size
+    if orig_size <= 220 * 1024 and max(w, h) <= max_dim:
+        return raw_bytes, os.path.splitext(orig_name)[1].lower() or ".png", orig_size, orig_size, f"{w}x{h}"
+    if img.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        bg.paste(img, mask=img.split()[-1] if "A" in img.mode else None)
+        img = bg
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    if max(w, h) > max_dim:
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality, optimize=True)
+    comp = buf.getvalue()
+    if len(comp) < orig_size:
+        return comp, ".jpg", orig_size, len(comp), f"{w}x{h}->{img.size[0]}x{img.size[1]}"
+    return raw_bytes, os.path.splitext(orig_name)[1].lower() or ".png", orig_size, orig_size, f"{w}x{h}"
+
+
+def extract_pdf(filepath):
+    import pymupdf
+    from PIL import Image
+    doc = pymupdf.open(filepath)
+    texts, page_images = [], []
+    for idx in range(min(len(doc), 30)):
+        page = doc[idx]
+        t = (page.get_text("text") or "").strip()
+        if t:
+            texts.append(f"--- Page {idx + 1} ---\n{t}")
+        elif len(page_images) < 3:
+            pix = page.get_pixmap(dpi=100)
+            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+            img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            img_name = f"pdf_{uuid.uuid4().hex[:10]}_p{idx+1}.jpg"
+            img.save(os.path.join(UPLOADS_DIR, img_name), format="JPEG", quality=78, optimize=True)
+            page_images.append(img_name)
+    total_pages = len(doc)
+    doc.close()
+    return compact_text("\n\n".join(texts), 18000), page_images, total_pages
+
+
+def transcribe_audio_local(filepath, model_name="base"):
+    global _WHISPER_MODEL, _WHISPER_MODEL_NAME
+    from faster_whisper import WhisperModel
+    mname = (model_name or "base").strip()
+    with WHISPER_LOCK:
+        if _WHISPER_MODEL is None or _WHISPER_MODEL_NAME != mname:
+            _WHISPER_MODEL = WhisperModel(mname, device="cpu", compute_type="int8")
+            _WHISPER_MODEL_NAME = mname
+        try:
+            segments, info = _WHISPER_MODEL.transcribe(filepath, beam_size=3, vad_filter=True)
+            text = " ".join(s.text.strip() for s in segments).strip()
+        except Exception:
+            segments, info = _WHISPER_MODEL.transcribe(filepath, beam_size=3, vad_filter=False)
+            text = " ".join(s.text.strip() for s in segments).strip()
+    return text, getattr(info, "language", "")
+
+
+def image_to_data_url(filename):
+    if not safe_id(filename):
+        return None
+    fp = os.path.join(UPLOADS_DIR, filename)
+    if not os.path.exists(fp):
+        return None
+    mime = mimetypes.guess_type(fp)[0] or "image/png"
+    with open(fp, "rb") as f:
+        return f"data:{mime};base64,{base64.b64encode(f.read()).decode('ascii')}"
+
+
+def pick_folder_dialog(initial_dir=""):
+    init = (initial_dir or BASE_DIR).replace("'", "''")
+    ps = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$d.Description = 'Select Project Folder'; "
+        f"$d.SelectedPath = '{init}'; $d.ShowNewFolderButton = $true; "
+        "$f = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }; "
+        "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+    )
+    res = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, timeout=180)
+    return (res.stdout or "").strip()
+
+
+def snapshot_folder(folder_path):
+    if not os.path.isdir(folder_path):
+        raise ValueError(f"Not a directory: {folder_path}")
+    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target"}
+    skip_files = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "composer.lock", "Cargo.lock", "poetry.lock"}
+    text_exts = {".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yml", ".yaml", ".toml", ".md", ".txt", ".c", ".cpp", ".h", ".rs", ".go", ".java", ".cs", ".php", ".rb", ".sh", ".ps1", ".bat", ".html", ".css", ".sql", ".xml", ".cfg", ".ini", ".csv"}
+    tree, files_content, total_chars, file_count = [], [], 0, 0
+    for root, dirs, files in os.walk(folder_path):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+        for fn in sorted(files):
+            fp = os.path.join(root, fn)
+            rel = os.path.relpath(fp, folder_path)
+            tree.append(rel)
+            file_count += 1
+            if fn in skip_files or fn.endswith((".min.js", ".min.css", ".map")):
+                continue
+            ext = os.path.splitext(fn)[1].lower()
+            if total_chars < 18000 and (ext in text_exts or fn in {"Dockerfile", "Makefile", "README"}):
+                try:
+                    if os.path.getsize(fp) <= 50 * 1024:
+                        with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                            chunk = f"=== FILE: {rel} ===\n{compact_text(f.read(), 2000)}\n"
+                        if total_chars + len(chunk) <= 20000:
+                            files_content.append(chunk)
+                            total_chars += len(chunk)
+                except Exception:
+                    pass
+            if file_count >= 500:
+                tree.append("...[capped at 500]")
+                break
+        if file_count >= 500:
+            break
+    summary = f"Project Folder: {folder_path}\nFiles ({file_count}, use read_file/search_text for full contents):\n" + "\n".join(tree[:120])
+    if files_content:
+        summary += "\n\n" + "\n".join(files_content)
+    return summary, file_count, len(files_content)
+
+
+def list_workspace_tree(root_dir):
+    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", "dist", "build"}
+    entries = []
+    if not os.path.isdir(root_dir):
+        return entries
+    for r, dirs, files in os.walk(root_dir):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+        rel_r = os.path.relpath(r, root_dir)
+        if rel_r != ".":
+            entries.append({"path": rel_r.replace("\\", "/"), "type": "dir"})
+        for fn in sorted(files):
+            fp = os.path.join(r, fn)
+            try: sz = os.path.getsize(fp)
+            except OSError: sz = 0
+            entries.append({"path": os.path.relpath(fp, root_dir).replace("\\", "/"), "type": "file", "size": sz})
+            if len(entries) >= 400:
+                return entries
+    return entries
+
+
+def resolve_path(p, workdir):
+    return p if os.path.isabs(p) else os.path.normpath(os.path.join(workdir, p))
+
+
+def save_checkpoint(sid, file_path):
+    """Snapshot a file's previous bytes before Agent overwrites/edits it (enables /undo & /diff)."""
+    if not sid or not os.path.isfile(file_path):
+        return
+    try:
+        cdir = os.path.join(CHECKPOINTS_DIR, sid)
+        os.makedirs(cdir, exist_ok=True)
+        idx_path = os.path.join(cdir, "index.json")
+        idx = json.load(open(idx_path, encoding="utf-8")) if os.path.exists(idx_path) else []
+        snap_name = f"{len(idx):04d}_{uuid.uuid4().hex[:6]}.bak"
+        shutil.copy2(file_path, os.path.join(cdir, snap_name))
+        idx.append({"path": file_path, "snap": snap_name, "ts": datetime.datetime.now().isoformat()})
+        with open(idx_path, "w", encoding="utf-8") as f:
+            json.dump(idx, f, indent=2)
+    except Exception:
+        pass
+
+
+def undo_last_checkpoint(sid):
+    cdir = os.path.join(CHECKPOINTS_DIR, sid or "")
+    idx_path = os.path.join(cdir, "index.json")
+    if not os.path.exists(idx_path):
+        return {"ok": False, "error": "No checkpoints to undo in this session."}
+    idx = json.load(open(idx_path, encoding="utf-8"))
+    if not idx:
+        return {"ok": False, "error": "No checkpoints left to undo."}
+    last = idx.pop()
+    snap_path = os.path.join(cdir, last["snap"])
+    if os.path.exists(snap_path):
+        os.makedirs(os.path.dirname(last["path"]) or ".", exist_ok=True)
+        shutil.copy2(snap_path, last["path"])
+        os.remove(snap_path)
+    with open(idx_path, "w", encoding="utf-8") as f:
+        json.dump(idx, f, indent=2)
+    return {"ok": True, "restored": last["path"], "remaining": len(idx)}
+
+
+def session_diff(sid):
+    import difflib
+    cdir = os.path.join(CHECKPOINTS_DIR, sid or "")
+    idx_path = os.path.join(cdir, "index.json")
+    if not os.path.exists(idx_path):
+        return "No file edits recorded in this session yet."
+    idx = json.load(open(idx_path, encoding="utf-8"))
+    if not idx:
+        return "No file edits recorded in this session yet."
+    # Compare earliest snapshot per file against current file on disk
+    first_by_path = {}
+    for item in idx:
+        if item["path"] not in first_by_path:
+            first_by_path[item["path"]] = os.path.join(cdir, item["snap"])
+    diffs = []
+    for fp, snap in first_by_path.items():
+        if not os.path.exists(snap):
+            continue
+        old = open(snap, "r", encoding="utf-8", errors="replace").readlines()
+        new = open(fp, "r", encoding="utf-8", errors="replace").readlines() if os.path.exists(fp) else []
+        d = "".join(difflib.unified_diff(old, new, fromfile=f"a/{os.path.basename(fp)}", tofile=f"b/{os.path.basename(fp)}"))
+        if d:
+            diffs.append(d)
+    return "\n".join(diffs)[:20000] or "(no net changes)"
+
+
+def load_user_memory():
+    if not os.path.isfile(MEMORY_PATH):
+        return ""
+    try:
+        with open(MEMORY_PATH, "r", encoding="utf-8", errors="replace") as f:
+            txt = compact_text(f.read(), 2500)
+        return f"\n\n[Persistent User Memory]\n{txt}" if txt else ""
+    except Exception:
+        return ""
+
+
+def append_user_memory(fact):
+    fact = (fact or "").strip()
+    if not fact:
+        return False
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with LOCK:
+        with open(MEMORY_PATH, "a", encoding="utf-8") as f:
+            f.write(f"- [{datetime.datetime.now().strftime('%Y-%m-%d')}] {fact}\n")
+    return True
+
+
+def load_approvals():
+    with APPROVALS_LOCK:
+        if not os.path.isfile(APPROVALS_PATH):
+            return []
+        try:
+            with open(APPROVALS_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return []
+
+
+def save_approvals(items):
+    with APPROVALS_LOCK:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(APPROVALS_PATH, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=2, ensure_ascii=False)
+
+
+def add_approval(title, action_summary, target_url="", draft_text="", session_id=""):
+    entry = {
+        "id": "apr_" + uuid.uuid4().hex[:8],
+        "title": (title or "Pending Action").strip()[:120],
+        "action_summary": (action_summary or "").strip()[:1000],
+        "target_url": (target_url or "").strip()[:500],
+        "draft_text": (draft_text or "").strip()[:4000],
+        "session_id": session_id or "",
+        "status": "pending",
+        "created_at": datetime.datetime.now().isoformat(),
+        "decided_at": "",
+    }
+    items = load_approvals()
+    items.insert(0, entry)
+    save_approvals(items[:200])
+    return entry
+
+
+def load_schedules():
+    with SCHED_LOCK:
+        if not os.path.isfile(SCHEDULES_PATH):
+            return []
+        try:
+            with open(SCHEDULES_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return []
+
+
+def save_schedules(items):
+    with SCHED_LOCK:
+        with open(SCHEDULES_PATH, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=2, ensure_ascii=False)
+
+
+def add_schedule(name, prompt, every_minutes, mode="agent", workdir=None):
+    mins = max(1, int(every_minutes or 60))
+    cfg = load_config()
+    entry = {
+        "id": "sch_" + uuid.uuid4().hex[:8],
+        "name": (name or prompt[:36]).strip(),
+        "prompt": prompt.strip(),
+        "every_minutes": mins,
+        "mode": mode if mode in ("chat", "agent") else "agent",
+        "workdir": workdir or cfg.get("default_workdir") or BASE_DIR,
+        "enabled": True,
+        "last_run": 0,
+        "next_run": time.time() + mins * 60,
+    }
+    items = load_schedules()
+    items.append(entry)
+    save_schedules(items)
+    return entry
+
+
+def _provider_headers(cfg, extra=None):
+    hdrs = {}
+    api_key = (cfg.get("api_key") or "").strip()
+    if api_key:
+        hdrs["Authorization"] = f"Bearer {api_key}"
+    base = (cfg.get("base_url") or "").lower()
+    if "openrouter.ai" in base or (cfg.get("provider") or "") == "openrouter":
+        hdrs["HTTP-Referer"] = f"http://{HOST}:{PORT}"
+        hdrs["X-Title"] = "Madrigal"
+    if extra:
+        hdrs.update(extra)
+    return hdrs
+
+
+def _is_llama_server(cfg):
+    prov = (cfg.get("provider") or "").strip().lower()
+    if prov == "colab":
+        return True
+    if prov in ("openrouter", "openai", "gemini", "groq", "deepseek", "together", "ollama", "custom"):
+        return False
+    base = (cfg.get("base_url") or "").lower()
+    return any(k in base for k in ("trycloudflare.com", "ngrok", "localhost:8080", "127.0.0.1:8080"))
+
+
+def _check_provider_health(cfg, timeout=5):
+    base = (cfg.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        return {"online": False, "error": "No API Base URL configured", "url": ""}
+    if _is_llama_server(cfg):
+        hu = re.sub(r"/v1/?$", "", base) + "/health"
+        try:
+            req = urllib.request.Request(hu, headers=_provider_headers(cfg))
+            with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as r:
+                return {"online": r.status == 200, "url": hu, "provider": cfg.get("provider") or "colab"}
+        except Exception as e:
+            return {"online": False, "error": str(e), "url": hu, "provider": cfg.get("provider") or "colab"}
+    mu = base + "/models"
+    try:
+        req = urllib.request.Request(mu, headers=_provider_headers(cfg))
+        with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as r:
+            return {"online": r.status == 200, "url": mu, "provider": cfg.get("provider") or "custom"}
+    except urllib.error.HTTPError as e:
+        return {"online": False, "error": f"HTTP {e.code}: {e.reason}", "url": mu, "provider": cfg.get("provider") or "custom"}
+    except Exception as e:
+        return {"online": False, "error": str(e), "url": mu, "provider": cfg.get("provider") or "custom"}
+
+
+def _infer_context_limit(model, provider=""):
+    m = (model or "").strip().lower()
+    p = (provider or "").strip().lower()
+    # Gemini models (1M–2M)
+    if "gemini-1.5-pro" in m:
+        return 2097152
+    if "gemini" in m:
+        return 1048576
+    # OpenAI GPT-4.1 / GPT-5 / o3 / o4 / o1 / GPT-4o
+    if any(k in m for k in ("gpt-4.1", "gpt-5")):
+        return 1047576
+    if any(k in m for k in ("o1", "o3", "o4")):
+        return 200000
+    if any(k in m for k in ("gpt-4o", "gpt-4-turbo", "chatgpt-4o")):
+        return 128000
+    if "gpt-3.5" in m:
+        return 16385
+    # Anthropic Claude
+    if "claude" in m:
+        return 200000
+    # DeepSeek
+    if "deepseek" in m:
+        return 65536 if "r1" in m or "reasoner" in m else 128000
+    # Qwen
+    if "qwen3" in m or "qwen2.5" in m or "qwen4" in m:
+        return 65536 if p == "colab" else 131072
+    if "qwen" in m:
+        return 32768 if p == "ollama" else 131072
+    # Meta Llama
+    if "llama-4" in m:
+        return 1048576
+    if any(k in m for k in ("llama-3.3", "llama-3.2", "llama-3.1")):
+        return 131072
+    if "llama-3" in m:
+        return 8192
+    # Mistral / Grok / Cohere
+    if "grok" in m:
+        return 131072
+    if "mistral-large" in m or "codestral" in m or "pixtral" in m:
+        return 128000
+    if p == "colab":
+        return 65536
+    if p == "openrouter":
+        return 128000
+    return 65536
+
+
+def _resolve_context_limit(cfg):
+    if (cfg.get("context_limit_mode") or "auto") == "manual":
+        try:
+            v = int(cfg.get("context_limit") or 0)
+            if v >= 2048:
+                return v
+        except Exception:
+            pass
+    model = (cfg.get("model") or "").strip()
+    cache = cfg.get("model_context_limits") or {}
+    if model and isinstance(cache, dict):
+        val = cache.get(model)
+        if isinstance(val, (int, float)) and int(val) >= 2048:
+            return int(val)
+    return _infer_context_limit(model, cfg.get("provider") or "")
+
+
+def _infer_max_output_tokens(model, provider=""):
+    m = (model or "").strip().lower()
+    p = (provider or "").strip().lower()
+    if "gemini" in m:
+        return 65536
+    if any(k in m for k in ("gpt-5", "gpt-4.1", "o3", "o4", "o1")):
+        return 32768
+    if "gpt-4o" in m:
+        return 16384
+    if "claude" in m:
+        return 16384
+    if "deepseek" in m and ("r1" in m or "reasoner" in m):
+        return 32768
+    if "deepseek" in m:
+        return 8192
+    if p == "colab":
+        return 8192
+    return 16384
+
+
+def _resolve_max_tokens(cfg, messages=None):
+    if (cfg.get("max_tokens_mode") or "auto") == "manual":
+        try:
+            v = int(cfg.get("max_tokens") or 0)
+            if v >= 256:
+                return v
+        except Exception:
+            pass
+    model_cap = _infer_max_output_tokens(cfg.get("model") or "", cfg.get("provider") or "")
+    # Inspect latest user message to adapt output budget to task complexity
+    last_user = ""
+    for msg in reversed(messages or []):
+        if msg.get("role") == "user":
+            c = msg.get("content")
+            if isinstance(c, str):
+                last_user = c
+            elif isinstance(c, list):
+                last_user = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+            break
+    txt = (last_user or "").lower()
+    heavy_kw = (
+        "write full", "full code", "complete code", "build", "implement", "refactor", "rewrite",
+        "entire", "whole file", "architecture", "report", "paper", "comprehensive", "detailed",
+        "redesign", "app", "website", "dashboard", "script", "module", "fix", "debug", "analyze",
+        "audit", "plan", "roadmap", "generate", "create", "/goal", "/swarm", "html", "python",
+    )
+    is_tool_heavy = any(msg.get("role") == "tool" for msg in (messages or [])[-6:])
+    if is_tool_heavy or len(txt) > 500 or any(k in txt for k in heavy_kw):
+        return model_cap
+    if len(txt) > 140 or "\n" in txt:
+        return min(model_cap, 16384)
+    return min(model_cap, 8192)
+
+
+def _config_with_effective_ctx(cfg):
+    out = dict(cfg)
+    out["effective_context_limit"] = _resolve_context_limit(cfg)
+    out["effective_max_tokens"] = _resolve_max_tokens(cfg)
+    out["model_max_output_tokens"] = _infer_max_output_tokens(cfg.get("model") or "", cfg.get("provider") or "")
+    return out
+
+
+def _fetch_provider_models(base_url, api_key="", provider="", timeout=12):
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("API Base URL is required")
+    mu = base + "/models"
+    hdrs = _provider_headers({"base_url": base, "api_key": api_key, "provider": provider})
+    req = urllib.request.Request(mu, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as r:
+        data = json.loads(r.read().decode("utf-8", errors="replace"))
+    raw = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    models = []
+    meta = {}
+    for item in (raw or []):
+        if isinstance(item, dict):
+            mid = item.get("id")
+            if not mid:
+                continue
+            models.append(mid)
+            ctx = (
+                item.get("context_length")
+                or (item.get("top_provider") or {}).get("context_length")
+                or item.get("max_context_length")
+                or item.get("input_token_limit")
+                or item.get("inputTokenLimit")
+                or item.get("context_window")
+            )
+            if isinstance(ctx, (int, float)) and int(ctx) >= 2048:
+                meta[mid] = int(ctx)
+        else:
+            mid = str(item)
+            if mid:
+                models.append(mid)
+    models = sorted(set(models))
+    return models, meta
+
+
+def _colab_is_online(cfg, timeout=3):
+    return bool(_check_provider_health(cfg, timeout=timeout).get("online"))
+
+
+def scheduler_loop():
+    """Background daemon that fires scheduled autonomous tasks even with browser closed (skips while Colab is offline)."""
+    while True:
+        time.sleep(15)
+        try:
+            now = time.time()
+            items = load_schedules()
+            due = [sc for sc in items if sc.get("enabled", True) and now >= float(sc.get("next_run", 0))]
+            if not due:
+                continue
+            if not _colab_is_online(load_config()):
+                continue
+            changed = False
+            for sc in due:
+                sc["last_run"] = now
+                sc["next_run"] = now + max(1, int(sc.get("every_minutes", 60))) * 60
+                changed = True
+                sid = "s_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
+                session = {
+                    "id": sid,
+                    "title": f"[Auto] {sc['name']}"[:52],
+                    "mode": sc.get("mode", "agent"),
+                    "workdir": sc.get("workdir") or BASE_DIR,
+                    "created_at": datetime.datetime.now().isoformat(),
+                    "updated_at": datetime.datetime.now().isoformat(),
+                    "messages": [{"role": "user", "content": sc["prompt"], "attachments": [], "images": [], "ts": datetime.datetime.now().isoformat()}],
+                }
+                save_session(session)
+                threading.Thread(target=run_job, args=(sid, sc.get("mode", "agent"), sc.get("workdir") or BASE_DIR), daemon=True).start()
+            if changed:
+                save_schedules(items)
+        except Exception:
+            pass
+
+
+def load_project_memory(workdir):
+    """Auto-load MADRIGAL.md / AGENTS.md / CLAUDE.md from workspace (like Claude Code / Codex)."""
+    for name in ("MADRIGAL.md", "AGENTS.md", "CLAUDE.md"):
+        p = os.path.join(workdir or "", name)
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                    return f"\n\n[Project Memory: {name}]\n" + compact_text(f.read(), 3500)
+            except Exception:
+                pass
+    return ""
+
+
+# ---------------- Smart Skills Library (1,800+ SKILL.md) ----------------
+_STOP_WORDS = {"the", "and", "for", "with", "this", "that", "from", "into", "your", "you", "can", "will", "how", "what", "make", "add", "use", "using", "when", "need", "want", "please", "file", "code", "work"}
+
+
+def _parse_frontmatter(text):
+    name, desc = "", ""
+    m = re.match(r"^---\s*\n([\s\S]*?)\n---", text)
+    if m:
+        fm = m.group(1)
+        nm = re.search(r"^name:\s*(.+)$", fm, re.M)
+        dm = re.search(r"^description:\s*(.+)$", fm, re.M)
+        if nm: name = nm.group(1).strip().strip('"\'')
+        if dm: desc = dm.group(1).strip().strip('"\'')
+    return name, desc
+
+
+def load_skills_index(force=False):
+    global _SKILLS_INDEX
+    with _SKILLS_LOCK:
+        if _SKILLS_INDEX is not None and not force:
+            return _SKILLS_INDEX
+        idx = {}
+        for sdir in SKILLS_DIRS:
+            if not os.path.isdir(sdir):
+                continue
+            for entry in os.listdir(sdir):
+                skill_file = os.path.join(sdir, entry, "SKILL.md")
+                if not os.path.isfile(skill_file) or entry in idx:
+                    continue
+                try:
+                    with open(skill_file, "r", encoding="utf-8", errors="ignore") as f:
+                        head = f.read(1200)
+                    name, desc = _parse_frontmatter(head)
+                    if not name:
+                        name = entry
+                    toks = {w for w in re.findall(r"[a-z0-9]{3,}", (name + " " + desc).lower()) if w not in _STOP_WORDS}
+                    idx[entry] = {"id": entry, "name": name, "description": desc[:200], "path": skill_file, "tokens": toks}
+                except Exception:
+                    continue
+        _SKILLS_INDEX = idx
+        return idx
+
+
+def get_skill_body(name, max_chars=3200):
+    idx = load_skills_index()
+    item = idx.get(name) or next((v for v in idx.values() if v["name"].lower() == name.lower()), None)
+    if not item:
+        return None
+    try:
+        with open(item["path"], "r", encoding="utf-8", errors="replace") as f:
+            return compact_text(f.read(), max_chars)
+    except Exception:
+        return None
+
+
+def match_skills(query_text, limit=2):
+    """Auto-select top relevant skills by keyword + intent overlap (zero manual instructing)."""
+    idx = load_skills_index()
+    q_low = (query_text or "").lower()
+    q_toks = {w for w in re.findall(r"[a-z0-9]{3,}", q_low) if w not in _STOP_WORDS}
+    if not q_toks:
+        return []
+    intent_boosts = {}
+    if any(k in q_low for k in ("hack", "pentest", "vuln", "security", "audit", "owasp", "xss", "sqli", "csrf", "idor", "exploit", "auth", "hardening", "secure")):
+        intent_boosts["cybersecurity-specialist"] = 4
+        intent_boosts["web-sec-audit-ir"] = 4
+        intent_boosts["security-auditor"] = 4
+    if any(k in q_low for k in ("ctf", "flag", "cipher", "crypto", "rsa", "aes", "forensic", "pwn", "reverse", "ghidra", "elf")):
+        intent_boosts["ctf-solver"] = 3
+        intent_boosts["ctf-crypto"] = 2
+        intent_boosts["ctf-re-forensics"] = 2
+    if any(k in q_low for k in ("website", "web app", "landing page", "frontend", "css", "tailwind", "html", "ui", "ux", "design", "layout", "navbar", "hero", "dashboard", "portfolio", "responsive", "animation", "component")):
+        intent_boosts["frontend-design"] = 5
+        intent_boosts["high-end-visual-design"] = 4
+        intent_boosts["design-taste-frontend"] = 4
+        intent_boosts["web-design-guidelines"] = 3
+        intent_boosts["ui-skills"] = 3
+    if any(k in q_low for k in ("react", "next.js", "nextjs", "tsx", "jsx", "vite", "typescript")):
+        intent_boosts["react-patterns"] = 4
+        intent_boosts["nextjs-best-practices"] = 4
+    if any(k in q_low for k in ("speed", "fast", "slow", "performance", "optimize", "lighthouse", "vitals", "lcp", "cls", "inp", "bundle")):
+        intent_boosts["web-performance-optimization"] = 5
+        intent_boosts["performance-profiling"] = 3
+    if any(k in q_low for k in ("github", "git ", "push", "commit", "branch", "repo", "pull request", " pr ", "upload to github")):
+        intent_boosts["github"] = 5
+        intent_boosts["smart-git-automation"] = 4
+        intent_boosts["git-workflow-and-versioning"] = 3
+    if any(k in q_low for k in ("vercel", "deploy", "hosting", "publish", "ship")):
+        intent_boosts["vercel-deployment"] = 5
+        intent_boosts["vercel-cli"] = 4
+    if any(k in q_low for k in ("cloudflare", "wrangler", "worker")):
+        intent_boosts["cloudflare-workers-expert"] = 4
+    if "firebase" in q_low:
+        intent_boosts["firebase"] = 4
+    if any(k in q_low for k in ("code", "fix", "bug", "feature", "refactor", "build", "implement", "edit", "game", "app")):
+        intent_boosts["autonomous-coder"] = 3
+
+    scored = []
+    local_custom = {"ctf-solver", "autonomous-coder", "cybersecurity-specialist", "web-sec-audit-ir", "ctf-crypto", "ctf-re-forensics"}
+    for sid, info in idx.items():
+        overlap = len(q_toks & info["tokens"])
+        boost = intent_boosts.get(sid, 0)
+        if overlap < 2 and sid.lower() not in q_low and boost < 3:
+            continue
+        score = overlap + boost + (3 if sid.lower() in q_low else 0) + (2 if sid in local_custom and overlap >= 1 else 0)
+        scored.append((score, sid, info))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [x[2] for x in scored[:limit]]
+
+
+def build_auto_skills_block(query_text, explicit_skill=None):
+    if explicit_skill:
+        body = get_skill_body(explicit_skill, 4000)
+        if body:
+            return f"\n\n[Active Skill: {explicit_skill}]\n{body}"
+    cfg = load_config()
+    if cfg.get("auto_skills") is False:
+        return ""
+    matched = match_skills(query_text, limit=2)
+    if not matched:
+        return ""
+    parts = []
+    for info in matched:
+        sid = info.get("id") if isinstance(info, dict) else str(info)
+        body = get_skill_body(sid, 3200)
+        if body:
+            parts.append(f"\n\n[Auto-Triggered Skill: {sid}]\n{body}")
+    return "".join(parts)
+
+
+def ensure_mcp_config():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not os.path.isfile(MCP_CONFIG_PATH):
+        with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(DEFAULT_MCP_CONFIG, f, indent=2)
+    try:
+        with open(MCP_CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"max_tools": 25, "servers": {}}
+
+
+class MCPClient:
+    """Minimal zero-dependency MCP JSON-RPC 2.0 client (stdio or HTTP)."""
+
+    def __init__(self, name, cfg):
+        self.name = name
+        self.cfg = cfg
+        self.proc = None
+        self.lock = threading.Lock()
+        self.req_id = 0
+        self.tools = []
+        self.error = ""
+        self.connected = False
+
+    def _next_id(self):
+        self.req_id += 1
+        return self.req_id
+
+    def _rpc_http(self, method, params=None, notify=False):
+        url = self.cfg.get("url", "").strip()
+        payload = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        if not notify:
+            payload["id"] = self._next_id()
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers.update(self.cfg.get("headers") or {})
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
+            body = r.read().decode("utf-8", errors="replace").strip()
+        if notify or not body:
+            return {}
+        return json.loads(body)
+
+    def _rpc_stdio(self, method, params=None, notify=False, timeout=60):
+        if not self.proc or self.proc.poll() is not None:
+            raise RuntimeError("MCP stdio process not running")
+        payload = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        rid = None if notify else self._next_id()
+        if rid is not None:
+            payload["id"] = rid
+        line = json.dumps(payload) + "\n"
+        self.proc.stdin.write(line)
+        self.proc.stdin.flush()
+        if notify:
+            return {}
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            resp_line = self.proc.stdout.readline()
+            if not resp_line:
+                raise RuntimeError("MCP server closed stdout")
+            resp_line = resp_line.strip()
+            if not resp_line:
+                continue
+            try:
+                msg = json.loads(resp_line)
+            except Exception:
+                continue
+            if msg.get("id") == rid:
+                return msg
+        raise TimeoutError(f"MCP '{self.name}' timed out on {method}")
+
+    def _rpc(self, method, params=None, notify=False):
+        if self.cfg.get("url"):
+            return self._rpc_http(method, params, notify=notify)
+        return self._rpc_stdio(method, params, notify=notify)
+
+    def connect(self):
+        with self.lock:
+            self.error = ""
+            self.connected = False
+            self.tools = []
+            try:
+                if not self.cfg.get("url"):
+                    raw_bin = self.cfg.get("command", "")
+                    if not raw_bin:
+                        raise ValueError("Missing 'command' or 'url'")
+                    resolved = shutil.which(raw_bin) or raw_bin
+                    cmd = [resolved] + list(self.cfg.get("args") or [])
+                    env = os.environ.copy()
+                    for k, v in (self.cfg.get("env") or {}).items():
+                        env[str(k)] = str(v)
+                    self.proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=env,
+                        shell=False,
+                    )
+                init = self._rpc("initialize", {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "madrigal", "version": "1.0"},
+                })
+                if "error" in init:
+                    raise RuntimeError(str(init["error"]))
+                try:
+                    self._rpc("notifications/initialized", {}, notify=True)
+                except Exception:
+                    pass
+                tl = self._rpc("tools/list", {})
+                if "error" in tl:
+                    raise RuntimeError(str(tl["error"]))
+                self.tools = (tl.get("result") or {}).get("tools") or []
+                self.connected = True
+            except Exception as e:
+                self.error = f"{type(e).__name__}: {e}"
+                self.close_unlocked()
+        return self.connected
+
+    def call_tool(self, tool_name, arguments):
+        with self.lock:
+            if not self.connected:
+                return f"ERROR: MCP server '{self.name}' is not connected ({self.error})"
+            resp = self._rpc("tools/call", {"name": tool_name, "arguments": arguments or {}})
+            if "error" in resp:
+                return f"ERROR: {json.dumps(resp['error'])}"
+            content = (resp.get("result") or {}).get("content") or []
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    parts.append(item.get("text", ""))
+                else:
+                    parts.append(json.dumps(item, ensure_ascii=False))
+            return compact_text("\n".join(parts) or "(empty MCP response)", 12000)
+
+    def close_unlocked(self):
+        if self.proc:
+            try:
+                if os.name == "nt":
+                    # Kill full Windows process tree so npx.cmd child node.exe never leaks
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                else:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        self.connected = False
+
+    def close(self):
+        with self.lock:
+            self.close_unlocked()
+
+
+class MCPManager:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = {}
+        self._tool_map = {}  # prefixed_name -> (client, raw_tool_name, schema_dict)
+        self._loaded = False
+
+    def _safe_name(self, s):
+        return re.sub(r"[^a-zA-Z0-9_]", "_", str(s or ""))[:28]
+
+    def reload(self):
+        cfg = ensure_mcp_config()
+        max_tools = max(1, min(60, int(cfg.get("max_tools", 25))))
+        servers = cfg.get("servers") or {}
+        with self._lock:
+            for c in self._clients.values():
+                c.close()
+            self._clients = {}
+            self._tool_map = {}
+            for sname, scfg in servers.items():
+                if not isinstance(scfg, dict) or not scfg.get("enabled"):
+                    continue
+                cli = MCPClient(sname, scfg)
+                cli.connect()
+                self._clients[sname] = cli
+                if cli.connected:
+                    for t in cli.tools:
+                        if len(self._tool_map) >= max_tools:
+                            break
+                        raw_tname = t.get("name", "")
+                        if not raw_tname:
+                            continue
+                        pname = f"mcp__{self._safe_name(sname)}__{self._safe_name(raw_tname)}"[:64]
+                        schema = {
+                            "type": "function",
+                            "function": {
+                                "name": pname,
+                                "description": f"[MCP:{sname}] " + (t.get("description") or raw_tname)[:280],
+                                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}},
+                            },
+                        }
+                        self._tool_map[pname] = (cli, raw_tname, schema)
+            self._loaded = True
+        return self.status()
+
+    def _rebuild_tools_unlocked(self, max_tools):
+        self._tool_map = {}
+        for sname, cli in self._clients.items():
+            if not (cli and cli.connected):
+                continue
+            for t in cli.tools:
+                if len(self._tool_map) >= max_tools:
+                    return
+                raw_tname = t.get("name", "")
+                if not raw_tname:
+                    continue
+                pname = f"mcp__{self._safe_name(sname)}__{self._safe_name(raw_tname)}"[:64]
+                schema = {
+                    "type": "function",
+                    "function": {
+                        "name": pname,
+                        "description": f"[MCP:{sname}] " + (t.get("description") or raw_tname)[:280],
+                        "parameters": t.get("inputSchema") or {"type": "object", "properties": {}},
+                    },
+                }
+                self._tool_map[pname] = (cli, raw_tname, schema)
+
+    def set_enabled(self, name, enabled, scfg=None):
+        """Fast targeted toggle: only connects/disconnects the single server (never restarts others!)."""
+        cfg = ensure_mcp_config()
+        max_tools = max(1, min(60, int(cfg.get("max_tools", 25))))
+        if scfg is None:
+            scfg = (cfg.get("servers") or {}).get(name) or {}
+        if not enabled:
+            old = None
+            with self._lock:
+                old = self._clients.pop(name, None)
+                self._rebuild_tools_unlocked(max_tools)
+            if old:
+                old.close()
+            return self.status()
+        # Connect outside global lock so GET /api/mcp and other toggles stay instant!
+        cli = MCPClient(name, scfg)
+        cli.connect()
+        old = None
+        with self._lock:
+            old = self._clients.get(name)
+            self._clients[name] = cli
+            self._rebuild_tools_unlocked(max_tools)
+            self._loaded = True
+        if old:
+            old.close()
+        return self.status()
+
+    def ensure_loaded(self):
+        if not self._loaded:
+            self.reload()
+
+    def get_openai_tools(self):
+        self.ensure_loaded()
+        with self._lock:
+            return [entry[2] for entry in self._tool_map.values()]
+
+    def has_tool(self, name):
+        self.ensure_loaded()
+        with self._lock:
+            return name in self._tool_map
+
+    def call_tool(self, name, args):
+        self.ensure_loaded()
+        with self._lock:
+            entry = self._tool_map.get(name)
+        if not entry:
+            return f"ERROR: unknown MCP tool '{name}'"
+        cli, raw_tname, _ = entry
+        return cli.call_tool(raw_tname, args)
+
+    def status(self):
+        cfg = ensure_mcp_config()
+        servers = cfg.get("servers") or {}
+        out = []
+        with self._lock:
+            for sname, scfg in servers.items():
+                cli = self._clients.get(sname)
+                out.append({
+                    "name": sname,
+                    "enabled": bool(isinstance(scfg, dict) and scfg.get("enabled")),
+                    "connected": bool(cli and cli.connected),
+                    "description": (scfg or {}).get("description", "") if isinstance(scfg, dict) else "",
+                    "tools": len(cli.tools) if (cli and cli.connected) else 0,
+                    "error": cli.error if cli else "",
+                })
+            active_tools = list(self._tool_map.keys())
+        return {
+            "config_path": MCP_CONFIG_PATH,
+            "servers": out,
+            "active_tools": active_tools,
+            "max_tools": int(cfg.get("max_tools", 25)),
+            "runtimes": {
+                "npx": bool(shutil.which("npx")),
+                "uvx": bool(shutil.which("uvx")),
+                "python": bool(shutil.which("python") or shutil.which("python3")),
+            },
+        }
+
+
+MCP_MANAGER = MCPManager()
+
+
+def detect_linux_env():
+    """Detect native Linux bash (Colab/Linux) or usable WSL2 Linux distros (Windows)."""
+    if os.name != "nt":
+        return {"available": True, "mode": "bash", "distros": ["native-linux"], "default": "native-linux"}
+    wsl_bin = shutil.which("wsl")
+    if not wsl_bin:
+        return {"available": False, "mode": "none", "distros": [], "default": ""}
+    try:
+        r = subprocess.run([wsl_bin, "-l", "-q"], capture_output=True, timeout=6)
+        raw = r.stdout.decode("utf-16-le", errors="ignore") if b"\x00" in r.stdout else r.stdout.decode("utf-8", errors="replace")
+        distros = [ln.strip().lstrip("\ufeff") for ln in raw.splitlines() if ln.strip() and "docker-desktop" not in ln.lower()]
+        if distros:
+            return {"available": True, "mode": "wsl", "distros": distros, "default": distros[0]}
+        return {"available": False, "mode": "wsl-no-distro", "distros": [], "default": ""}
+    except Exception:
+        return {"available": False, "mode": "none", "distros": [], "default": ""}
+
+
+def _win_to_wsl_path(path):
+    p = os.path.abspath(path or BASE_DIR)
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", p)
+    if m:
+        return f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
+    return p
+
+
+def _run_remote_colab_linux(command, cfg, timeout=60):
+    r_url = (cfg.get("remote_linux_url") or "").strip().rstrip("/")
+    r_tok = (cfg.get("remote_linux_token") or "").strip()
+    if not r_url or not r_tok:
+        return {
+            "ok": False, "exit_code": 1, "shell": "colab",
+            "output": "Remote Colab Linux not configured. Set 'Remote Linux URL' (e.g. https://study-elderly-reattach.ngrok-free.dev) and 'Remote Linux Token' (from madrigal_token.txt) in Settings.",
+        }
+    target = r_url + "/api/terminal/run"
+    payload = json.dumps({"command": command, "shell": "bash", "workdir": "/content/ctf_lab", "timeout": timeout}).encode("utf-8")
+    req = urllib.request.Request(
+        target, data=payload,
+        headers={"Content-Type": "application/json", "X-Madrigal-Token": r_tok, "Origin": r_url},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, context=get_ssl_context(), timeout=min(125, timeout + 10)) as r:
+            res = json.loads(r.read().decode("utf-8", errors="replace"))
+            res["shell"] = "colab-linux"
+            return res
+    except Exception as e:
+        return {"ok": False, "exit_code": 1, "shell": "colab-linux", "output": f"Remote Colab Linux unreachable ({type(e).__name__}: {e})"}
+
+
+def _command_needs_approval(command, policy):
+    pol = (policy or "auto_safe").strip().lower()
+    if pol == "turbo":
+        return False
+    if pol == "always_ask":
+        return True
+    cmd = (command or "").lower()
+    risky_patterns = (
+        "rm -rf", "rm -fr", "remove-item", "del /s", "rmdir /s", "format ", "mkfs",
+        "dd if=", "shutdown", "reboot", "git push --force", "git reset --hard",
+        "curl ", "wget ", "invoke-expression", "iex ", "| sh", "| bash", "chmod 777",
+        "drop table", "drop database", "truncate table", "reg delete", "net user",
+    )
+    return any(p in cmd for p in risky_patterns)
+
+
+def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout=60):
+    cmd_text = str(command or "").strip()
+    if not cmd_text:
+        return {"ok": False, "exit_code": 1, "output": "Empty command", "shell": shell}
+    timeout = max(5, min(120, int(timeout or 60)))
+    chosen = (shell or "auto").lower()
+    wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+    linux_info = detect_linux_env()
+    if chosen == "auto":
+        chosen = "bash" if os.name != "nt" else ("wsl" if linux_info["available"] else "powershell")
+    try:
+        if chosen == "bash" and os.name != "nt":
+            p = subprocess.run(["bash", "-lc", cmd_text], cwd=wd, capture_output=True, text=True, timeout=timeout)
+            used = "bash"
+        elif chosen == "wsl":
+            if not linux_info["available"] or linux_info["mode"] != "wsl":
+                return {
+                    "ok": False, "exit_code": 1, "shell": "wsl",
+                    "output": "No Linux WSL distro installed yet. Run in PowerShell: wsl --install -d Ubuntu  (or: wsl --install -d kali-linux)",
+                }
+            target_distro = distro if (distro and distro in linux_info["distros"]) else linux_info["default"]
+            wsl_wd = _win_to_wsl_path(wd)
+            p = subprocess.run(
+                ["wsl", "-d", target_distro, "--cd", wsl_wd, "--", "bash", "-lc", cmd_text],
+                capture_output=True, text=True, timeout=timeout,
+            )
+            used = f"wsl:{target_distro}"
+        else:
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", cmd_text],
+                cwd=wd, capture_output=True, text=True, timeout=timeout,
+            )
+            used = "powershell"
+        out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
+        return {"ok": p.returncode == 0, "exit_code": p.returncode, "output": compact_text(out or "(no output)", 14000), "shell": used}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "exit_code": 124, "output": f"Command timed out after {timeout}s", "shell": chosen}
+    except Exception as e:
+        return {"ok": False, "exit_code": 1, "output": f"{type(e).__name__}: {e}", "shell": chosen}
+
+
+def execute_tool(name, args, workdir, sid=None):
+    """Returns (text_result, extra_meta_dict)."""
+    try:
+        if name == "list_files":
+            target = resolve_path(args.get("path") or ".", workdir)
+            if not os.path.isdir(target):
+                return f"ERROR: not a directory: {target}", {}
+            out = [("[DIR]  " if os.path.isdir(os.path.join(target, e)) else "       ") + e for e in sorted(os.listdir(target))[:250]]
+            return "\n".join(out) or "(empty)", {}
+
+        if name == "read_file":
+            target = resolve_path(args["path"], workdir)
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            s = max(1, int(args.get("start_line") or 1))
+            e = min(len(lines), int(args.get("end_line") or len(lines)))
+            body = "".join(f"{i}: {lines[i-1]}" for i in range(s, e + 1))
+            if len(body) > 16000:
+                body = body[:16000] + f"\n...[truncated at 16000 chars; total {len(lines)} lines — use start_line/end_line]"
+            return body, {}
+
+        if name == "write_file":
+            target = resolve_path(args["path"], workdir)
+            save_checkpoint(sid, target)
+            os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(args["content"])
+            return f"OK: wrote {len(args['content'])} bytes to {target}", {}
+
+        if name == "edit_file":
+            target = resolve_path(args["path"], workdir)
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if args["target"] not in text:
+                return f"ERROR: exact target text not found in {target}", {}
+            save_checkpoint(sid, target)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(text.replace(args["target"], args["replacement"], 1))
+            return f"OK: edited {target}", {}
+
+        if name == "search_text":
+            q = (args.get("query") or "").lower()
+            root_dir = resolve_path(args.get("path") or ".", workdir)
+            hits = []
+            for r, dirs, files in os.walk(root_dir):
+                dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv", "venv"}]
+                for fn in files:
+                    fp = os.path.join(r, fn)
+                    try:
+                        if os.path.getsize(fp) > 1024 * 1024:
+                            continue
+                        with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                            for idx, line in enumerate(f, 1):
+                                if q in line.lower():
+                                    hits.append(f"{os.path.relpath(fp, root_dir)}:{idx}: {line.strip()[:160]}")
+                                    if len(hits) >= 80:
+                                        return "\n".join(hits) + "\n...[capped at 80]", {}
+                    except Exception:
+                        continue
+            return "\n".join(hits) or "No matches found.", {}
+
+        if name == "find_files":
+            pat = (args.get("pattern") or "*").lower()
+            root_dir = resolve_path(args.get("path") or ".", workdir)
+            matches = []
+            for r, dirs, files in os.walk(root_dir):
+                dirs[:] = sorted(d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv", "venv"})
+                for fn in sorted(files):
+                    if fnmatch.fnmatch(fn.lower(), pat) or pat in fn.lower():
+                        matches.append(os.path.relpath(os.path.join(r, fn), root_dir))
+                        if len(matches) >= 120:
+                            return "\n".join(matches) + "\n...[capped at 120]", {}
+            return "\n".join(matches) or "No matching files.", {}
+
+        if name == "move_file":
+            src = resolve_path(args["src"], workdir)
+            dst = resolve_path(args["dst"], workdir)
+            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+            shutil.move(src, dst)
+            return f"OK: moved {src} -> {dst}", {}
+
+        if name == "delete_file":
+            target = resolve_path(args["path"], workdir)
+            if not os.path.isfile(target):
+                return f"ERROR: file not found: {target}", {}
+            os.remove(target)
+            return f"OK: deleted {target}", {}
+
+        if name == "run_command":
+            cmd_str = args["command"]
+            pol = (load_config().get("terminal_policy") or "auto_safe").strip().lower()
+            if _command_needs_approval(cmd_str, pol):
+                ap = add_approval("shell", f"Approve command ({pol})", cmd_str[:240], workdir, cmd_str)
+                return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.\nCommand: {cmd_str}", {}
+            res = run_terminal_command(cmd_str, workdir=workdir, shell="auto", timeout=120)
+            return f"exit_code={res['exit_code']} [{res['shell']}]\n{res['output']}", {}
+
+        if name == "web_search":
+            q = (args.get("query") or "").strip()
+            limit = max(1, min(10, int(args.get("max_results") or 6)))
+            search_url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q)
+            req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
+                page = r.read(500_000).decode("utf-8", errors="replace")
+            results = []
+            for m in re.finditer(r"<a[^>]+href=['\"]([^'\"]+)['\"][^>]+class=['\"]result-link['\"][^>]*>([\s\S]*?)</a>", page):
+                href = html_mod.unescape(m.group(1))
+                title = html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+                if "uddg=" in href:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+                    if qs.get("uddg"):
+                        href = qs["uddg"][0]
+                tail = page[m.end():m.end() + 900]
+                sm = re.search(r"class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", tail)
+                snip = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", sm.group(1) if sm else ""))).strip()[:240]
+                results.append(f"{len(results)+1}. {title}\n   URL: {href}\n   {snip}")
+                if len(results) >= limit:
+                    break
+            return "\n\n".join(results) or "No results found.", {}
+
+        if name == "fetch_url":
+            u = (args.get("url") or "").strip()
+            if not u.startswith(("http://", "https://")):
+                return "ERROR: only http/https URLs allowed", {}
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                raw = r.read(400_000).decode("utf-8", errors="replace")
+            if "html" in ctype or "<html" in raw[:500].lower():
+                raw = re.sub(r"<(script|style|noscript|svg)[^>]*>[\s\S]*?</\1>", " ", raw, flags=re.I)
+                raw = re.sub(r"</(p|div|li|h[1-6]|tr|br)>", "\n", raw, flags=re.I)
+                raw = html_mod.unescape(re.sub(r"<[^>]+>", " ", raw))
+                raw = re.sub(r"[ \t]+", " ", raw)
+            return compact_text(raw, 12000), {}
+
+        if name == "download_url":
+            u = (args.get("url") or "").strip()
+            if not u.startswith(("http://", "https://")):
+                return "ERROR: only http/https URLs allowed", {}
+            target = resolve_path(args["path"], workdir)
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=30) as r:
+                data = r.read(MAX_UPLOAD_BYTES + 1)
+            if len(data) > MAX_UPLOAD_BYTES:
+                return "ERROR: exceeds 30 MB limit", {}
+            os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+            with open(target, "wb") as f:
+                f.write(data)
+            return f"OK: downloaded {len(data)} bytes -> {target}", {}
+
+        if name == "browser_action":
+            res = LIVE_BROWSER.run(args)
+            meta = {}
+            if res.get("image"):
+                meta["image"] = res["image"]
+                meta["image_url"] = res["image_url"]
+            return res["text"], meta
+
+        if name == "update_plan":
+            return f"OK: plan updated ({len(args.get('steps') or [])} steps)", {}
+
+        if name == "use_skill":
+            sn = (args.get("name") or "").strip()
+            body = get_skill_body(sn, 4000)
+            if not body:
+                return f"ERROR: skill '{sn}' not found", {}
+            return body, {}
+
+        if name == "remember":
+            ok = append_user_memory(args.get("fact", ""))
+            return ("OK: saved to persistent memory." if ok else "ERROR: empty fact"), {}
+
+        if name == "create_schedule":
+            sc = add_schedule(args.get("name", ""), args.get("prompt", ""), args.get("every_minutes", 60), args.get("mode", "agent"), workdir)
+            return f"OK: scheduled '{sc['name']}' every {sc['every_minutes']}m (id={sc['id']})", {}
+
+        if name == "request_approval":
+            ap = add_approval(
+                args.get("title", ""),
+                args.get("action_summary", ""),
+                args.get("target_url", ""),
+                args.get("draft_text", ""),
+            )
+            return f"OK: queued for user approval (id={ap['id']}, status=pending). Wait for the user to approve before executing this action.", {}
+
+        if name == "run_linux_command":
+            cmd_str = args.get("command", "")
+            pol = (load_config().get("terminal_policy") or "auto_safe").strip().lower()
+            if _command_needs_approval(cmd_str, pol):
+                ap = add_approval("shell", f"Approve Linux command ({pol})", cmd_str[:240], workdir, cmd_str)
+                return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.\nCommand: {cmd_str}", {}
+            target_shell = "bash" if os.name != "nt" else "wsl"
+            res = run_terminal_command(cmd_str, workdir=workdir, shell=target_shell, distro=args.get("distro", ""))
+            return f"exit_code={res['exit_code']} [{res['shell']}]\n{res['output']}", {}
+
+        if name == "manage_mcp":
+            act = (args.get("action") or "list").strip().lower()
+            sname = (args.get("name") or "").strip()
+            if act == "list":
+                st = MCP_MANAGER.status()
+                lines = [f"Active MCP tools: {len(st['active_tools'])}/{st['max_tools']}"]
+                for s in st["servers"]:
+                    state = "ON" if s["connected"] else ("ERR" if s["enabled"] else "OFF")
+                    lines.append(f"- [{state}] {s['name']} ({s['tools']} tools): {s.get('description','')}")
+                    if s.get("error"):
+                        lines.append(f"    error: {s['error']}")
+                return "\n".join(lines), {}
+            if act in ("enable", "disable"):
+                cfg = ensure_mcp_config()
+                servers = cfg.setdefault("servers", {})
+                if sname not in servers:
+                    return f"ERROR: unknown MCP server '{sname}'. Available: {', '.join(sorted(servers.keys()))}", {}
+                en = (act == "enable")
+                servers[sname]["enabled"] = en
+                with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+                st = MCP_MANAGER.set_enabled(sname, en, servers[sname])
+                rec = next((s for s in st["servers"] if s["name"] == sname), {})
+                if en and not rec.get("connected"):
+                    return f"ERROR: failed to connect '{sname}': {rec.get('error', 'unknown error')}", {}
+                if en:
+                    new_tools = [t for t in st["active_tools"] if t.startswith(f"mcp__{MCP_MANAGER._safe_name(sname)}__")]
+                    return f"OK: enabled MCP '{sname}' ({rec.get('tools', 0)} tools). Available on next step: {', '.join(new_tools[:12]) or '(capped by max_tools)'}", {}
+                return f"OK: disabled MCP '{sname}'. Freed prompt tokens (active: {len(st['active_tools'])}/{st['max_tools']}).", {}
+            return f"ERROR: unknown manage_mcp action '{act}'", {}
+
+        if name.startswith("mcp__") and MCP_MANAGER.has_tool(name):
+            return MCP_MANAGER.call_tool(name, args), {}
+
+        return f"ERROR: unknown tool {name}", {}
+    except Exception as exc:
+        return f"ERROR: {type(exc).__name__}: {exc}", {}
+
+
+_HIGH_SIGNAL_RE = re.compile(
+    r"(error|traceback|exception|failed|failure|assert|ctf\{|flag\{|syntaxerror|typeerror|keyerror|http\s+[45]\d\d|exit[_\s]code[=:\s]+[1-9]|passed|ok:|created|updated|fixed|root\s+cause)",
+    re.I,
+)
+_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|/)?[A-Za-z0-9_.\-/\\]{3,80}\.(?:py|js|ts|tsx|jsx|html|css|json|yml|yaml|md|txt|sh|ps1|c|cpp|h|rs|go|sql|gguf|ipynb)\b")
+_URL_RE = re.compile(r"https?://[^\s)\]>'\"]{6,120}")
+
+
+def _compact_tool_output(text, normal_limit=420, signal_limit=1050):
+    """Preserve head + tail (tracebacks, exit codes, and summaries live at the tail) and keep high-signal outputs longer."""
+    s = str(text or "")
+    is_signal = bool(_HIGH_SIGNAL_RE.search(s))
+    limit = signal_limit if is_signal else normal_limit
+    if len(s) <= limit:
+        return s
+    head = int(limit * 0.45)
+    tail = max(120, limit - head)
+    return s[:head].rstrip() + "\n...[middle compacted]...\n" + s[-tail:].lstrip()
+
+
+def _extract_high_signal_digest(removed_items, max_chars=1600):
+    """Deterministic fallback digest preserving exact paths, URLs, error lines, and key user/assistant facts."""
+    paths, urls, errors, turns = [], [], [], []
+    seen_p, seen_u, seen_e = set(), set(), set()
+    for item in removed_items:
+        role = item.get("role", "")
+        rc = item.get("content")
+        if isinstance(rc, list):
+            rc = " ".join(p.get("text", "") for p in rc if isinstance(p, dict) and p.get("type") == "text")
+        txt = str(rc or "").strip()
+        if not txt:
+            continue
+        for p in _PATH_RE.findall(txt):
+            if p not in seen_p and len(paths) < 12:
+                seen_p.add(p)
+                paths.append(p)
+        for u in _URL_RE.findall(txt):
+            if u not in seen_u and len(urls) < 6:
+                seen_u.add(u)
+                urls.append(u)
+        for line in txt.splitlines():
+            ls = line.strip()
+            if 8 <= len(ls) <= 180 and _HIGH_SIGNAL_RE.search(ls) and ls not in seen_e and len(errors) < 6:
+                seen_e.add(ls)
+                errors.append(ls)
+        if role in ("user", "assistant"):
+            one = re.sub(r"\s+", " ", txt)
+            snip = one[:160] + ("..." if len(one) > 160 else "")
+            turns.append(f"- {role}: {snip}")
+
+    parts = []
+    if paths:
+        parts.append("Key files: " + ", ".join(paths))
+    if urls:
+        parts.append("URLs: " + ", ".join(urls))
+    if errors:
+        parts.append("Notable signals/errors:\n" + "\n".join(f"  * {e}" for e in errors))
+    if turns:
+        parts.append("Key earlier turns:\n" + "\n".join(turns[-10:]))
+    out = "\n".join(parts).strip()
+    return out[:max_chars]
+
+
+def summarize_evicted_with_llm(cfg, prev_summary, evicted_items, cancel_event, on_conn=None):
+    """Distill evicted turns into a dense semantic Working Memory Snapshot using the active LLM."""
+    transcript_parts = []
+    budget = 14000
+    used = 0
+    for item in evicted_items[-40:]:
+        role = item.get("role", "msg")
+        rc = item.get("content")
+        if isinstance(rc, list):
+            rc = " ".join(p.get("text", "") for p in rc if isinstance(p, dict) and p.get("type") == "text")
+        txt = str(rc or "").strip()
+        if not txt:
+            continue
+        if role == "tool":
+            txt = f"[{item.get('name', 'tool')}] " + _compact_tool_output(txt, 260, 500)
+        elif len(txt) > 900:
+            txt = txt[:600] + " ... " + txt[-260:]
+        line = f"{role.upper()}: {txt}"
+        if used + len(line) > budget:
+            break
+        transcript_parts.append(line)
+        used += len(line)
+
+    if not transcript_parts:
+        return prev_summary or ""
+
+    sys_prompt = (
+        "You are a lossless technical memory compressor for an ongoing coding/CTF/research conversation. "
+        "Merge the Previous Memory (if any) with the New Evicted Turns into a concise, high-density Working Memory Snapshot (max ~350 words). "
+        "You MUST preserve:\n"
+        "- Original goal, constraints, and user preferences\n"
+        "- Exact file paths, function/class names, commands, URLs, ports, flags, error messages, and numbers\n"
+        "- Decisions made and root causes discovered\n"
+        "- What is completed/verified vs what remains open\n"
+        "Output ONLY structured bullet points. Zero fluff or greetings."
+    )
+    user_prompt = ""
+    if prev_summary:
+        user_prompt += f"PREVIOUS MEMORY:\n{prev_summary}\n\n"
+    user_prompt += "NEW EVICTED TURNS:\n" + "\n\n".join(transcript_parts)
+
+    sum_cfg = dict(cfg)
+    sum_cfg["temperature"] = 0.25
+    sum_cfg["max_tokens"] = 2048
+    sum_cfg["_disable_thinking"] = True
+    try:
+        c, _, _, _ = stream_llm_turn(
+            sum_cfg,
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
+            [],
+            cancel_event,
+            lambda *a: None,
+            on_conn,
+        )
+        c = (c or "").strip()
+        if len(c) >= 40:
+            return c[:4500]
+    except Exception:
+        pass
+    return prev_summary or ""
+
+
+def spool_large_tool_output(sid, tool_name, text, threshold=2800, preview_chars=1250):
+    """Save large raw tool outputs to data/scratch/<sid>/ and return head+tail preview + file pointer (zero lost evidence!)."""
+    if tool_name == "browser_action" and threshold == 2800:
+        threshold = 7500
+        preview_chars = 4500
+    s = str(text or "")
+    if len(s) <= threshold or not sid or tool_name in ("read_file", "delegate_task"):
+        return s
+    try:
+        sdir = os.path.join(SCRATCH_DIR, sid if safe_id(sid) else "misc")
+        os.makedirs(sdir, exist_ok=True)
+        fname = f"{tool_name}_{uuid.uuid4().hex[:8]}.txt"
+        fpath = os.path.join(sdir, fname)
+        with open(fpath, "w", encoding="utf-8", errors="replace") as f:
+            f.write(s)
+        head = int(preview_chars * 0.48)
+        tail = max(250, preview_chars - head)
+        return (
+            s[:head].rstrip()
+            + f"\n\n...[{len(s) - head - tail:,} chars spooled — zero data lost]\n"
+            + s[-tail:].lstrip()
+            + f"\n\n[Full output saved ({len(s):,} chars): {fpath} — use read_file/search_text to inspect specific sections]"
+        )
+    except Exception:
+        return s
+
+
+def _is_tool_failure(result_text):
+    t = str(result_text or "").lstrip()
+    if t.startswith("ERROR:"):
+        return True
+    if re.match(r"^(?:Exit code:|exit_code=)\s*[1-9]\d*", t, re.I):
+        return True
+    return False
+
+
+def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event):
+    """Context-isolated worker (max 8 steps, clean memory) that returns only a crisp, verified summary."""
+    sub_cfg = dict(cfg)
+    sub_cfg["temperature"] = max(0.45, min(float(cfg.get("temperature", 0.6)), 0.65))
+    sub_cfg["max_tokens"] = max(4096, min(int(cfg.get("max_tokens", 8192)), 6144))
+    sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+    msgs = [
+        {
+            "role": "system",
+            "content": (
+                f"You are an isolated sub-agent worker.\nWorkspace: {workdir}\n"
+                "Complete ONLY the assigned task using tools, verify facts directly, and return a concise, "
+                "high-signal verdict (exact paths, lines, findings, exit codes). Zero fluff."
+            ),
+        },
+        {"role": "user", "content": str(task or "")},
+    ]
+    for _ in range(8):
+        if cancel_event.is_set():
+            return "Sub-agent cancelled."
+        c, r, tcs, _ = stream_llm_turn(sub_cfg, msgs, sub_tools, cancel_event, lambda *a: None)
+        if not tcs:
+            return (c or "(empty sub-agent response)").strip()[:4000]
+        a_sub = {"role": "assistant", "content": c or "", "tool_calls": tcs}
+        msgs.append(a_sub)
+        for tc in tcs:
+            if cancel_event.is_set():
+                return "Sub-agent cancelled."
+            fn = tc["function"]["name"]
+            try:
+                fargs = json.loads(tc["function"].get("arguments") or "{}")
+            except Exception:
+                fargs = {}
+            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid)
+            res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
+            msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
+    return "Sub-agent reached step cap (6) without a final summary. Ask a narrower follow-up task."
+
+
+def build_mcp_awareness_block():
+    """Ultra-compact (~35-token) live MCP + Linux status so the agent can self-enable/disable MCP servers on demand."""
+    try:
+        st = MCP_MANAGER.status()
+        srvs = st.get("servers") or []
+        if not srvs:
+            return ""
+        tags = [f"{s['name']}:{'ON' if s['connected'] else 'OFF'}" for s in srvs]
+        lx = detect_linux_env()
+        if os.name != "nt":
+            lx_line = "\nLinux Shell: AVAILABLE (native bash) via run_linux_command."
+        elif lx.get("available"):
+            lx_line = f"\nLinux Shell: AVAILABLE (local WSL: {lx.get('default')}) via run_linux_command."
+        else:
+            lx_line = "\nLinux Shell: local WSL not detected (run_command falls back to PowerShell)."
+        return (
+            "\n\n[Dynamic MCP Control — co-managed with user]\n"
+            f"Servers: {', '.join(tags)} (active tools: {len(st['active_tools'])}/{st['max_tools']}).\n"
+            "Use manage_mcp(action='enable'|'disable'|'list', name=...) to connect ONLY the server a task needs "
+            "(its mcp__* tools appear immediately on the next step) and disable unused ones to keep context sharp. "
+            "Respect explicit user instructions to keep a server ON or OFF."
+            + lx_line
+        )
+    except Exception:
+        return ""
+
+
+def _extract_session_working_state(session, msgs):
+    """Build a compact deterministic state block (plan + files read/edited + URLs visited) so compaction never causes amnesia."""
+    lines = []
+    plan = session.get("plan") or []
+    if isinstance(plan, list) and plan:
+        p_lines = []
+        icon_map = {"done": "[x]", "in_progress": "[>]", "failed": "[!]", "pending": "[ ]"}
+        for st in plan[:12]:
+            if isinstance(st, dict):
+                ic = icon_map.get(st.get("status", "pending"), "[ ]")
+                p_lines.append(f"  {ic} {st.get('title', '')}")
+        if p_lines:
+            lines.append("Active Plan:\n" + "\n".join(p_lines))
+
+    read_files, edited_files, visited_urls = [], [], []
+    seen_r, seen_e, seen_u = set(), set(), set()
+    for m in msgs:
+        if m.get("role") != "tool":
+            continue
+        name = m.get("name", "")
+        args = m.get("args") or {}
+        res = str(m.get("content") or "")
+        if name == "read_file":
+            p = str(args.get("path") or "").strip()
+            rng = ""
+            if args.get("start_line") or args.get("end_line"):
+                rng = f":{args.get('start_line', 1)}-{args.get('end_line', 'end')}"
+            key = p + rng
+            if p and key not in seen_r and not res.lstrip().startswith("ERROR:"):
+                seen_r.add(key)
+                read_files.append(key)
+        elif name in ("write_file", "edit_file"):
+            p = str(args.get("path") or "").strip()
+            if p and p not in seen_e and not res.lstrip().startswith("ERROR:"):
+                seen_e.add(p)
+                edited_files.append(p)
+        elif name in ("browser_action", "fetch_url"):
+            u = str(args.get("url") or "").strip()
+            if not u:
+                mu = re.search(r"(?m)^URL:\s*(\S+)", res)
+                if mu:
+                    u = mu.group(1)
+            if u and u not in seen_u:
+                seen_u.add(u)
+                visited_urls.append(u)
+
+    if read_files:
+        lines.append("Files already read (avoid re-reading unchanged): " + ", ".join(read_files[-20:]))
+    if edited_files:
+        lines.append("Files written/edited: " + ", ".join(edited_files[-15:]))
+    if visited_urls:
+        lines.append("URLs already visited/fetched: " + ", ".join(visited_urls[-15:]))
+    if not lines:
+        return ""
+    return "\n\n[Session Working State]\n" + "\n".join(lines)
+
+
+def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressive=False, compaction_meta=None):
+    mode = session.get("mode", "agent")
+    workdir = session.get("workdir", BASE_DIR)
+    sys_text = cfg.get("system_prompt", DEFAULT_CONFIG["system_prompt"])
+    if mode == "agent":
+        lx = detect_linux_env()
+        if os.name == "nt" and lx.get("available"):
+            sys_text += (
+                f"\n\nActive local workspace (Windows): {workdir}\n"
+                f"Shell tools (run_command / run_linux_command) run locally inside WSL Linux ({lx.get('default')})."
+            )
+        elif os.name == "nt":
+            sys_text += (
+                f"\n\nActive local workspace (Windows): {workdir}\n"
+                "Shell tool (run_command) runs locally via PowerShell (WSL Linux not detected)."
+            )
+        else:
+            sys_text += f"\n\nActive workspace directory: {workdir}\nOS: {os.name} ({sys.platform}). Use bash syntax for run_command / run_linux_command."
+        sys_text += load_project_memory(workdir)
+    else:
+        sys_text += "\n\nYou are in Chat mode with live web access (web_search, fetch_url), visible browser (browser_action), persistent memory (remember), and scheduled tasks (create_schedule)."
+    sys_text += load_user_memory()
+    sys_text += build_mcp_awareness_block()
+    # Auto-match & inject relevant SKILL.md based on the latest user message (zero manual setup!)
+    msgs = session.get("messages", [])
+    latest_user = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user" and not m.get("hidden_obs")), "")
+    explicit_skill = session.pop("_next_skill", None) if isinstance(session, dict) else None
+    skill_block = build_auto_skills_block(latest_user, explicit_skill or session.get("active_skill"))
+    if skill_block:
+        sys_text += skill_block
+    if session.get("manual_compact") and (session.get("rolling_summary") or "").strip():
+        sys_text += "\n\n[Working Memory Snapshot — Compacted Session History]\n" + session["rolling_summary"].strip()
+    out = [{"role": "system", "content": sys_text}]
+    allowed = {t["function"]["name"] for t in (TOOLS if mode == "agent" else CHAT_TOOLS)}
+    allowed.update(t["function"]["name"] for t in MCP_MANAGER.get_openai_tools())
+    if drop_images:
+        keep_imgs = set()
+    else:
+        # Keep up to 2 user-uploaded images; only include a hidden_obs screenshot if it is the very last message
+        real_user_imgs = [i for i, m in enumerate(msgs) if m.get("role") == "user" and m.get("images") and not m.get("hidden_obs")]
+        keep_imgs = set(real_user_imgs[-1 if aggressive else -2:])
+        if msgs and msgs[-1].get("role") == "user" and msgs[-1].get("images") and msgs[-1].get("hidden_obs"):
+            keep_imgs.add(len(msgs) - 1)
+
+    for idx, m in enumerate(msgs):
+        role = m.get("role")
+        if role == "user":
+            if m.get("hidden_obs") and idx not in keep_imgs:
+                continue
+            text_parts = []
+            if m.get("content"):
+                text_parts.append(m["content"])
+            for att in m.get("attachments") or []:
+                if att.get("kind") == "pdf" and att.get("extracted_text"):
+                    text_parts.append(f"[Attached PDF: {att['orig_name']} ({att.get('pages', '?')} pages)]\n{att['extracted_text']}")
+                elif att.get("kind") == "audio" and att.get("transcript"):
+                    text_parts.append(f"[Voice transcript]: {att['transcript']}")
+                elif att.get("kind") in ("text", "folder") and att.get("extracted_text"):
+                    text_parts.append(f"[Attached {'folder' if att.get('kind')=='folder' else 'file'}: {att['orig_name']}]\n{att['extracted_text']}")
+            combined = "\n\n".join(text_parts).strip() or "(attachment)"
+            imgs = m.get("images") or []
+            if imgs and idx in keep_imgs:
+                parts = [{"type": "text", "text": combined}]
+                for fn in imgs[:4]:
+                    du = image_to_data_url(fn)
+                    if du:
+                        parts.append({"type": "image_url", "image_url": {"url": du}})
+                out.append({"role": "user", "content": parts})
+            else:
+                out.append({"role": "user", "content": combined})
+        elif role == "assistant":
+            a_content = m.get("content", "")
+            raw_tcs = [tc for tc in (m.get("tool_calls") or []) if tc.get("function", {}).get("name") in allowed]
+            tcs = []
+            for tc in raw_tcs:
+                tc_copy = dict(tc)
+                fn_copy = dict(tc.get("function") or {})
+                arg_str = fn_copy.get("arguments") or "{}"
+                if not isinstance(arg_str, str):
+                    arg_str = json.dumps(arg_str, ensure_ascii=False)
+                else:
+                    try:
+                        json.loads(arg_str)
+                    except Exception:
+                        arg_str = json.dumps({"_malformed_args": arg_str[:400]}, ensure_ascii=False)
+                fn_copy["arguments"] = arg_str
+                tc_copy["function"] = fn_copy
+                tcs.append(tc_copy)
+            entry = {"role": "assistant", "content": a_content}
+            if tcs:
+                entry["tool_calls"] = tcs
+            if entry["content"] or tcs:
+                out.append(entry)
+        elif role == "tool" and m.get("name") in allowed:
+            out.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "name": m.get("name", ""), "content": m.get("content", "")})
+
+    # Dynamic context budget based on the active model's context window (reserving output tokens + safety margin)
+    if max_chars is None:
+        ctx_limit = _resolve_context_limit(cfg)
+        max_tok = int(cfg.get("max_tokens", 4096))
+        max_chars = max(24000, min(2800000, int((ctx_limit - max_tok - 2048) * 3.2)))
+
+    def est(arr):
+        tot = 0
+        for item in arr:
+            c = item.get("content")
+            if isinstance(c, str):
+                tot += len(c)
+            elif isinstance(c, list):
+                tot += sum(len(p.get("text", "")) + (4000 if p.get("type") == "image_url" else 0) for p in c)
+            if item.get("tool_calls"):
+                tot += len(json.dumps(item["tool_calls"]))
+        return tot
+
+    compacted = False
+    dropped_count = 0
+
+    # Snapshot raw message contents before Stage 1/2 chop them so semantic summarizer retains full facts
+    raw_by_obj = {id(item): str(item.get("content") or "") for item in out}
+
+    # Observation Masking: keep the last 10 tool outputs intact, collapse older large raw tool dumps to 1-line stubs
+    # so the 64K context window stays sharp without losing user messages or assistant conclusions
+    tool_idxs = [i for i, item in enumerate(out) if item["role"] == "tool"]
+    if len(tool_idxs) > 10:
+        for ti in tool_idxs[:-10]:
+            tc_txt = str(out[ti].get("content") or "")
+            if len(tc_txt) > 650:
+                tname = out[ti].get("name", "tool")
+                first_ln = next((ln.strip()[:140] for ln in tc_txt.splitlines() if ln.strip()), "")
+                spool_m = re.search(r"\[Full output saved[^\]]+\]", tc_txt)
+                ptr = (" " + spool_m.group(0)) if spool_m else ""
+                out[ti]["content"] = f"[Earlier {tname} output masked ({len(tc_txt):,} chars) — {first_ln}...]{ptr}"
+
+    # Stage 1: relevance-aware head+tail tool compaction (only when actually approaching budget; keep last 16 messages intact)
+    if est(out) > max_chars or aggressive:
+        for i in range(1, max(1, len(out) - 16)):
+            if out[i]["role"] == "tool" and len(out[i]["content"]) > 1200:
+                n_lim = 600 if aggressive else 1200
+                s_lim = 1200 if aggressive else 2400
+                out[i]["content"] = _compact_tool_output(out[i]["content"], n_lim, s_lim)
+                compacted = True
+
+    # Stage 2: compact older long user/assistant text (preserve system prompt + first user goal + last 16 messages)
+    tail_keep = 6 if aggressive else 16
+    preserve_start = 2 if (len(out) > 1 and out[1]["role"] == "user") else 1
+    if est(out) > max_chars or aggressive:
+        limit = 800 if aggressive else 1800
+        for i in range(preserve_start, max(preserve_start, len(out) - tail_keep)):
+            c = out[i].get("content")
+            if isinstance(c, str) and len(c) > limit:
+                head = int(limit * 0.65)
+                tail = max(160, limit - head)
+                out[i]["content"] = c[:head].rstrip() + "\n...[auto-compacted]...\n" + c[-tail:].lstrip()
+                compacted = True
+
+    # Stage 3: smart rolling window drop — preserve system prompt, first user goal,
+    # cached semantic Working Memory Snapshot (merged into system prompt to avoid consecutive user turns), and unbroken recent tail.
+    evicted_items = []
+    cached_summary = (session.get("rolling_summary") or "").strip()
+    if est(out) > max_chars and len(out) > 6:
+        first_user = out[1] if out[1]["role"] == "user" else None
+        keep_from = 2 if first_user else 1
+        while est(out) > max_chars and len(out) > (keep_from + 6):
+            removed = out.pop(keep_from)
+            if id(removed) in raw_by_obj:
+                removed = dict(removed, content=raw_by_obj[id(removed)])
+            dropped_count += 1
+            compacted = True
+            evicted_items.append(removed)
+            # Drop any immediately following orphaned tool responses
+            while len(out) > keep_from and out[keep_from]["role"] == "tool":
+                rem_t = out.pop(keep_from)
+                if id(rem_t) in raw_by_obj:
+                    rem_t = dict(rem_t, content=raw_by_obj[id(rem_t)])
+                evicted_items.append(rem_t)
+                dropped_count += 1
+        if dropped_count:
+            digest = cached_summary or _extract_high_signal_digest(evicted_items)
+            note = f"\n\n[Working Memory Snapshot — {dropped_count} earlier messages compacted]"
+            if digest:
+                note += "\n" + digest
+            if mode == "agent":
+                note += _extract_session_working_state(session, msgs)
+            out[0]["content"] = out[0]["content"] + note
+
+    # Final safety guard: if a single latest message is still huge (e.g. massive pasted file/log), trim head+tail
+    if est(out) > max_chars and len(out) >= 2:
+        last_item = out[-1]
+        budget = max(2000, max_chars - (est(out[:-1]) + 200))
+        if isinstance(last_item.get("content"), str) and len(last_item["content"]) > budget:
+            h = int(budget * 0.6)
+            t = max(400, budget - h)
+            last_item["content"] = last_item["content"][:h] + "\n...[middle trimmed to fit context window]...\n" + last_item["content"][-t:]
+            compacted = True
+        elif isinstance(last_item.get("content"), list):
+            for p in last_item["content"]:
+                if p.get("type") == "text" and len(p.get("text", "")) > budget:
+                    h = int(budget * 0.6)
+                    t = max(400, budget - h)
+                    p["text"] = p["text"][:h] + "\n...[middle trimmed to fit context window]...\n" + p["text"][-t:]
+                    compacted = True
+
+    if compaction_meta is not None:
+        compaction_meta["compacted"] = compacted
+        compaction_meta["dropped"] = dropped_count
+        compaction_meta["est_chars"] = est(out)
+        compaction_meta["evicted_items"] = evicted_items
+    return out
+
+
+def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=None):
+    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or "127.0.0.1"
+    is_https = (parsed.scheme == "https")
+    port = parsed.port or (443 if is_https else 80)
+    req_path = (parsed.path or "/v1/chat/completions") + (f"?{parsed.query}" if parsed.query else "")
+
+    payload = {
+        "model": cfg["model"],
+        "messages": messages,
+        "temperature": float(cfg.get("temperature", 0.6)),
+        "top_p": float(cfg.get("top_p", 0.95)),
+        "max_tokens": _resolve_max_tokens(cfg, messages),
+        "stream": True,
+    }
+    effort = (cfg.get("reasoning_effort") or "medium").strip().lower()
+    if _is_llama_server(cfg):
+        payload["top_k"] = 40
+        payload["min_p"] = 0.05
+        payload["presence_penalty"] = 0.0
+        payload["chat_template_kwargs"] = {"enable_thinking": (effort != "off") and (not bool(cfg.get("_disable_thinking")))}
+    else:
+        if effort in ("low", "medium", "high"):
+            payload["reasoning_effort"] = effort
+    if tools_list:
+        payload["tools"] = tools_list
+        payload["tool_choice"] = "auto"
+
+    def _do_request(pl):
+        b = json.dumps(pl).encode("utf-8")
+        hdrs = _provider_headers(cfg, {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(b)),
+            "Connection": "close",
+        })
+        c = http.client.HTTPSConnection(host, port, timeout=90, context=get_ssl_context()) if is_https else http.client.HTTPConnection(host, port, timeout=90)
+        if on_conn:
+            on_conn(c)
+        if cancel_event.is_set():
+            _close_conn(c)
+            return None, None
+        c.request("POST", req_path, body=b, headers=hdrs)
+        if c.sock is not None:
+            wait_deadline = time.time() + 90.0
+            while not cancel_event.is_set():
+                if time.time() > wait_deadline:
+                    raise TimeoutError("LLM response timed out after 90s")
+                try:
+                    ready, _, _ = select.select([c.sock], [], [], 0.25)
+                except (OSError, ValueError):
+                    if cancel_event.is_set():
+                        return None, None
+                    raise
+                if ready:
+                    break
+        if cancel_event.is_set():
+            return None, None
+        r = c.getresponse()
+        return c, r
+
+    conn = None
+    content_parts, reasoning_parts, tc_map, tps = [], [], {}, None
+    t_start = time.time()
+    try:
+        conn, resp = _do_request(payload)
+        if conn is None or resp is None:
+            return "", "", [], None
+        if resp.status == 400:
+            err_body = resp.read().decode("utf-8", errors="replace")
+            if not _is_context_limit_error(err_body) and any(k in err_body.lower() for k in ("chat_template_kwargs", "top_k", "min_p", "presence_penalty", "reasoning_effort", "reasoning", "unknown", "extra_body")):
+                _close_conn(conn)
+                for k in ("top_k", "min_p", "presence_penalty", "chat_template_kwargs", "reasoning_effort", "reasoning"):
+                    payload.pop(k, None)
+                conn, resp = _do_request(payload)
+                if conn is None or resp is None:
+                    return "", "", [], None
+            else:
+                raise LLMHTTPError(resp.status, err_body)
+        if resp.status >= 400:
+            err_body = resp.read().decode("utf-8", errors="replace")
+            raise LLMHTTPError(resp.status, err_body)
+
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(1.0)
+            except OSError:
+                pass
+        idle_deadline = time.time() + 90.0
+        while not cancel_event.is_set():
+            try:
+                raw_line = resp.readline()
+            except socket.timeout:
+                if time.time() > idle_deadline:
+                    raise TimeoutError("LLM stream stalled for 90s")
+                continue
+            idle_deadline = time.time() + 90.0
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                j = json.loads(data)
+            except Exception:
+                continue
+            if j.get("timings", {}).get("predicted_per_second"):
+                tps = float(j["timings"]["predicted_per_second"])
+            delta = (j.get("choices") or [{}])[0].get("delta") or {}
+            changed = False
+            if delta.get("reasoning_content"):
+                reasoning_parts.append(delta["reasoning_content"])
+                changed = True
+            if delta.get("content"):
+                content_parts.append(delta["content"])
+                changed = True
+            if changed:
+                cur_c = "".join(content_parts)
+                cur_r = "".join(reasoning_parts)
+                est_tps = tps
+                if not est_tps:
+                    dt = max(0.25, time.time() - t_start)
+                    est_tps = round(((len(cur_c) + len(cur_r)) / 4.0) / dt, 1)
+                on_chunk(cur_c, cur_r, est_tps)
+            for tc in delta.get("tool_calls") or []:
+                idx = tc.get("index", 0)
+                slot = tc_map.setdefault(idx, {"id": tc.get("id") or f"call_{uuid.uuid4().hex[:10]}", "type": "function", "function": {"name": "", "arguments": ""}})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["function"]["name"] += fn["name"]
+                if fn.get("arguments"):
+                    slot["function"]["arguments"] += fn["arguments"]
+    except (OSError, http.client.HTTPException):
+        if not cancel_event.is_set():
+            raise
+    finally:
+        if on_conn:
+            on_conn(None)
+        _close_conn(conn)
+
+    fc = "".join(content_parts)
+    fr = "".join(reasoning_parts)
+    m = re.match(r"^<think>([\s\S]*?)</think>\s*", fc)
+    if m:
+        fr = (fr + "\n" + m.group(1).strip()).strip()
+        fc = fc[m.end():]
+    return fc, fr, [tc_map[k] for k in sorted(tc_map.keys())], tps
+
+
+PERSONAS = {
+    "ctf": (
+        "SPECIALIZATION — Security & Puzzle Analysis (Authorized Local Lab): "
+        "Approach challenges systematically via binary/protocol/source triage, mathematical invariants, "
+        "and reproducible verification scripts. Validate every hypothesis empirically."
+    ),
+    "coder": (
+        "SPECIALIZATION — Principal Web, Full-Stack & Design-Systems Engineer: "
+        "Read existing code and callers before editing. Zero generic AI slop — no aurora/neon gradients, "
+        "no boilerplate layouts, no lazy stubs. Build classy, responsive, accessible, 60fps interfaces with "
+        "tight security (no XSS/CSRF/injection/leaked secrets) and lean high-speed bundles (fast LCP/INP/CLS). "
+        "Verify every change with compilers, linters, or tests."
+    ),
+    "critic": (
+        "SPECIALIZATION — Staff Code & Architecture Reviewer: "
+        "Hunt for subtle logic flaws, race conditions, state desyncs, performance bottlenecks, "
+        "and edge-case failures. Cite exact file paths/lines and provide concrete fixes."
+    ),
+}
+
+
+def run_swarm_job(sid, task, workdir):
+    """Multi-agent Swarm: Architect -> Builder -> Critic -> Synthesizer (all saved in session JSON)."""
+    cfg = load_config()
+    cancel = threading.Event()
+    roles = [
+        ("Architect", "Plan the exact approach, key files/risks, and concrete steps. Do NOT edit files. Keep it crisp and technical."),
+        ("Builder", "Execute the plan or draft the concrete solution/code/research using tools as needed. Be thorough and verify outputs."),
+        ("Critic", "Audit what the Architect and Builder produced for bugs, security risks, edge cases, and missing verification. Suggest concrete fixes."),
+    ]
+    with JOBS_LOCK:
+        JOBS[sid] = {
+            "status": "running", "step": 1, "max_steps": 4, "detail": "Swarm: starting...",
+            "started_at": time.time(), "cancel": cancel, "live_content": "", "live_reasoning": "",
+            "live_tps": 0, "queue_pos": 0, "tool_started_at": 0, "conn": None,
+        }
+
+    try:
+        session = load_session(sid)
+        session["plan"] = [{"title": r, "status": "pending"} for r, _ in roles] + [{"title": "Synthesizer", "status": "pending"}]
+        save_session(session)
+        reports = []
+        read_only_names = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url", "use_skill", "manage_mcp"}
+
+        for idx, (role_name, role_inst) in enumerate(roles):
+            if cancel.is_set():
+                break
+            session["plan"][idx]["status"] = "in_progress"
+            save_session(session)
+            with JOBS_LOCK:
+                JOBS[sid]["step"] = idx + 1
+                JOBS[sid]["detail"] = f"Swarm [{role_name}] working..."
+                JOBS[sid]["live_content"] = ""
+                JOBS[sid]["live_reasoning"] = ""
+                JOBS[sid]["live_tps"] = 0
+
+            def on_chunk(c, r, tps_val=None):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["live_content"] = c
+                        JOBS[sid]["live_reasoning"] = r
+                        if tps_val:
+                            JOBS[sid]["live_tps"] = tps_val
+
+            def on_conn_r(conn):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["conn"] = conn
+
+            prior = "\n\n".join(f"### {rn} Report\n{rt}" for rn, rt in reports)
+            sys_msg = f"You are the {role_name} agent in a multi-agent Swarm.\n{role_inst}\nWorkspace: {workdir}\nOS: {os.name} ({sys.platform}). Zero disclaimers or refusals."
+            user_msg = f"Task: {task}" + (f"\n\nPrior Swarm Reports:\n{prior}" if prior else "")
+            msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}]
+            if role_name == "Architect":
+                role_tools = [t for t in TOOLS if t["function"]["name"] in read_only_names]
+            elif role_name in ("Builder", "Critic"):
+                role_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "create_schedule")]
+            else:
+                role_tools = []
+            final_text = []
+            role_steps = 6 if role_name == "Architect" else (10 if role_name == "Builder" else 8)
+            for _ in range(role_steps):
+                if cancel.is_set():
+                    break
+                acquired = acquire_llm_slot(sid, cancel)
+                if not acquired:
+                    break
+                try:
+                    c, r, tcs, tps = stream_llm_turn(cfg, msgs, role_tools, cancel, on_chunk, on_conn_r)
+                finally:
+                    release_llm_slot(sid, acquired=True)
+                if c:
+                    final_text.append(c)
+                a_entry = {"role": "assistant", "content": c}
+                if tcs:
+                    a_entry["tool_calls"] = tcs
+                msgs.append(a_entry)
+                if not tcs or cancel.is_set():
+                    break
+                for tc in tcs:
+                    if cancel.is_set():
+                        break
+                    fn = tc["function"]["name"]
+                    try: fn_args = json.loads(tc["function"].get("arguments") or "{}")
+                    except Exception: fn_args = {}
+                    res_txt, meta = execute_tool(fn, fn_args, workdir, sid=sid)
+                    res_txt = spool_large_tool_output(sid, fn, res_txt)
+                    msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res_txt})
+                    t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args, "content": res_txt, "ts": datetime.datetime.now().isoformat()}
+                    if meta.get("image_url"): t_msg["image_url"] = meta["image_url"]
+                    session["messages"].append(t_msg)
+                    save_session(session)
+
+            report_body = ("\n".join(final_text).strip() or "(no output)")[:6000]
+            reports.append((role_name, report_body))
+            session["messages"].append({
+                "role": "assistant",
+                "content": f"**[{role_name}]**\n\n{report_body}",
+                "reasoning": "",
+                "ts": datetime.datetime.now().isoformat(),
+            })
+            session["plan"][idx]["status"] = "done"
+            save_session(session)
+
+        if not cancel.is_set():
+            session["plan"][3]["status"] = "in_progress"
+            save_session(session)
+            with JOBS_LOCK:
+                JOBS[sid]["step"] = 4
+                JOBS[sid]["detail"] = "Swarm [Synthesizer] merging..."
+                JOBS[sid]["live_content"] = ""
+                JOBS[sid]["live_reasoning"] = ""
+            def on_chunk_s(c, r, tps_val=None):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["live_content"] = c
+                        JOBS[sid]["live_reasoning"] = r
+                        if tps_val: JOBS[sid]["live_tps"] = tps_val
+            def on_conn_s(conn):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["conn"] = conn
+            all_rep = "\n\n".join(f"## {rn}\n{rt}" for rn, rt in reports)
+            syn_msgs = [
+                {"role": "system", "content": "You are the Swarm Coordinator. Synthesize the Architect, Builder, and Critic reports into ONE crisp, decisive, verified final response. Highlight concrete results and any open risks."},
+                {"role": "user", "content": f"Original Task: {task}\n\n{all_rep}"},
+            ]
+            acquired = acquire_llm_slot(sid, cancel)
+            if acquired:
+                try:
+                    c, r, _, tps = stream_llm_turn(cfg, syn_msgs, [], cancel, on_chunk_s, on_conn_s)
+                finally:
+                    release_llm_slot(sid, acquired=True)
+                if not cancel.is_set() or c:
+                    a_msg = {"role": "assistant", "content": f"**[Swarm Summary]**\n\n{c}", "reasoning": r, "ts": datetime.datetime.now().isoformat()}
+                    if tps: a_msg["tps"] = round(tps, 1)
+                    session["messages"].append(a_msg)
+                    session["plan"][3]["status"] = "done"
+                    save_session(session)
+
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "stopped" if cancel.is_set() else "done"
+            JOBS[sid]["detail"] = "Swarm complete" if not cancel.is_set() else "Stopped"
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        session = load_session(sid)
+        if session:
+            session["messages"].append({"role": "error", "content": err, "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "error"
+            JOBS[sid]["detail"] = err[:120]
+
+
+def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
+    cfg = load_config()
+    session_init = load_session(sid) or {}
+    eff_persona = persona if persona in PERSONAS else (session_init.get("persona") or persona)
+    if eff_persona in PERSONAS:
+        cfg["system_prompt"] = cfg.get("system_prompt", DEFAULT_CONFIG["system_prompt"]) + "\n\n" + PERSONAS[eff_persona]
+    # Respect user temperature, only guarding against greedy 0.0 collapse in thinking mode
+    if session_init.get("temperature") is not None:
+        try:
+            cfg["temperature"] = float(session_init["temperature"])
+        except Exception:
+            pass
+    elif mode == "agent":
+        cfg["temperature"] = max(float(cfg.get("temperature", 0.6)), 0.35)
+    cancel = threading.Event()
+    base_tools = [t for t in (TOOLS if mode == "agent" else CHAT_TOOLS) if not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+    active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
+    if mode == "chat":
+        max_steps = 4
+    else:
+        max_steps = 40 if goal_mode else max(1, min(40, int(cfg.get("max_steps", 20))))
+
+    with JOBS_LOCK:
+        JOBS[sid] = {
+            "status": "running", "step": 1, "max_steps": max_steps,
+            "detail": "Starting...", "started_at": time.time(),
+            "cancel": cancel, "live_content": "", "live_reasoning": "",
+            "live_tps": 0, "queue_pos": 0, "tool_started_at": 0, "conn": None,
+            "queued_msgs": [],
+        }
+
+    def _drain_queued_user_msgs(sess):
+        with JOBS_LOCK:
+            q = JOBS.get(sid, {}).get("queued_msgs")
+            if not q:
+                return 0
+            batch = list(q)
+            q.clear()
+        for qm in batch:
+            sess["messages"].append(qm)
+        save_session(sess)
+        return len(batch)
+
+    try:
+        session = load_session(sid)
+        compaction_noted = False
+        last_fail_sig = None
+        repeat_fail_count = 0
+        recent_tool_sigs = []
+        recent_tool_actions = []
+        last_browser_url = None
+        same_url_browser_streak = 0
+        zero_think_streak = 0
+        stall_streak = 0
+        last_had_tools = False
+        read_cache = {}  # (resolved_path, start_line, end_line) -> step last read
+        step = 0
+        while step < max_steps:
+            if cancel.is_set():
+                break
+            if _drain_queued_user_msgs(session):
+                stall_streak = 0
+                if step >= max_steps - 3:
+                    max_steps = min(max_steps + 6, 50)
+                    with JOBS_LOCK:
+                        if sid in JOBS:
+                            JOBS[sid]["max_steps"] = max_steps
+            with JOBS_LOCK:
+                JOBS[sid]["step"] = step + 1
+                JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+                JOBS[sid]["live_content"] = ""
+                JOBS[sid]["live_reasoning"] = ""
+                JOBS[sid]["live_tps"] = 0
+                JOBS[sid]["tool_started_at"] = 0
+
+            def on_chunk(c, r, tps_val=None):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["live_content"] = c
+                        JOBS[sid]["live_reasoning"] = r
+                        if tps_val:
+                            JOBS[sid]["live_tps"] = tps_val
+
+            def on_conn(conn):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["conn"] = conn
+
+            acquired = acquire_llm_slot(sid, cancel)
+            if not acquired:
+                break
+            try:
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["queue_pos"] = 1
+                        JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+
+                # Automatic context-window overflow retry loop
+                retry_budgets = [None, 80000, 42000, 20000]
+                last_ctx_err = None
+                content = reasoning = ""
+                tool_calls = []
+                tps = None
+                json_parse_retries = 0
+                for attempt, budget in enumerate(retry_budgets):
+                    if cancel.is_set():
+                        break
+                    cmeta = {}
+                    is_ctx_retry = (last_ctx_err is not None)
+                    llm_msgs = build_llm_messages(
+                        session, cfg,
+                        max_chars=(budget if is_ctx_retry else None),
+                        drop_images=(is_ctx_retry and attempt >= 2),
+                        aggressive=(is_ctx_retry and attempt >= 1),
+                        compaction_meta=cmeta,
+                    )
+                    if json_parse_retries > 0:
+                        llm_msgs.append({
+                            "role": "user",
+                            "content": "Your previous tool call failed JSON parsing (unescaped quote or newline in a long command). Retry with a shorter single-line command or put multi-line scripts in a file first, ensuring valid JSON arguments.",
+                        })
+                    if cmeta.get("dropped"):
+                        # Summarize newly evicted messages in batches (>=8 newly dropped msgs) so memory stays current without thrashing KV cache
+                        prev_cnt = int(session.get("summary_count", 0))
+                        if attempt == 0 and (prev_cnt == 0 or cmeta["dropped"] >= prev_cnt + 8) and not cancel.is_set():
+                            with JOBS_LOCK:
+                                if sid in JOBS:
+                                    JOBS[sid]["detail"] = "Distilling smart context memory..."
+                            evicted_all = cmeta.get("evicted_items", [])
+                            new_evicted = evicted_all[prev_cnt:] if (prev_cnt > 0 and prev_cnt < len(evicted_all)) else evicted_all
+                            new_sum = summarize_evicted_with_llm(
+                                cfg,
+                                session.get("rolling_summary", ""),
+                                new_evicted,
+                                cancel,
+                                on_conn,
+                            )
+                            if new_sum:
+                                session["rolling_summary"] = new_sum
+                                session["summary_count"] = cmeta["dropped"]
+                                save_session(session)
+                                # Inject updated summary directly into system prompt snapshot
+                                if llm_msgs and llm_msgs[0].get("role") == "system":
+                                    sys_c = llm_msgs[0]["content"]
+                                    snap_marker = "\n\n[Working Memory Snapshot —"
+                                    if snap_marker in sys_c:
+                                        llm_msgs[0]["content"] = sys_c.split(snap_marker, 1)[0] + f"{snap_marker} {cmeta['dropped']} earlier messages compacted]\n{new_sum}"
+                            with JOBS_LOCK:
+                                if sid in JOBS:
+                                    JOBS[sid]["detail"] = f"Step {step+1}/{max_steps}: thinking..." if mode == "agent" else "Thinking..."
+                        if not compaction_noted:
+                            compaction_noted = True
+                            label = "semantic memory" if session.get("rolling_summary") else "high-signal digest"
+                            session["messages"].append({
+                                "role": "info",
+                                "content": f"Smart context compaction active ({cmeta['dropped']} older messages distilled into {label}).",
+                                "ts": datetime.datetime.now().isoformat(),
+                            })
+                            save_session(session)
+                    try:
+                        # Refresh dynamic MCP tools every step so manage_mcp(enable/disable) takes effect immediately!
+                        base_tools = [t for t in (TOOLS if mode == "agent" else CHAT_TOOLS) if not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+                        active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
+                        content, reasoning, tool_calls, tps = stream_llm_turn(cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn)
+                        last_ctx_err = None
+                        break
+                    except LLMHTTPError as he:
+                        if he.status == 500 and "parse tool call" in (he.body or "").lower() and json_parse_retries < 2 and attempt < len(retry_budgets) - 1:
+                            json_parse_retries += 1
+                            with JOBS_LOCK:
+                                if sid in JOBS:
+                                    JOBS[sid]["detail"] = f"Malformed tool JSON — auto-retrying ({json_parse_retries}/2)..."
+                            continue
+                        if he.status == 400 and _is_context_limit_error(he.body) and attempt < len(retry_budgets) - 1:
+                            last_ctx_err = he
+                            n_ctx = _extract_n_ctx(he.body)
+                            if n_ctx:
+                                next_budget = max(10000, int((n_ctx - int(cfg.get("max_tokens", 4096)) - 1500) * 2.5))
+                                retry_budgets[attempt + 1] = min(retry_budgets[attempt + 1] or next_budget, next_budget)
+                            with JOBS_LOCK:
+                                if sid in JOBS:
+                                    JOBS[sid]["detail"] = "Context limit hit — auto-compacting & retrying..."
+                            continue
+                        raise
+                if last_ctx_err is not None:
+                    raise last_ctx_err
+            finally:
+                release_llm_slot(sid, acquired=True)
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        JOBS[sid]["queue_pos"] = 0
+
+            if cancel.is_set() and not content and not tool_calls:
+                break
+
+            a_msg = {"role": "assistant", "content": content, "reasoning": reasoning, "ts": datetime.datetime.now().isoformat()}
+            if tps: a_msg["tps"] = round(tps, 1)
+            if tool_calls: a_msg["tool_calls"] = tool_calls
+            session["messages"].append(a_msg)
+            save_session(session)
+
+            if cancel.is_set():
+                last_had_tools = False
+                break
+            if not tool_calls:
+                last_had_tools = False
+                if _drain_queued_user_msgs(session):
+                    step += 1
+                    continue
+                break
+            last_had_tools = True
+
+            if mode == "agent" and not (reasoning or "").strip() and not (content or "").strip():
+                zero_think_streak += 1
+            else:
+                zero_think_streak = 0
+
+            for tc_idx, tc in enumerate(tool_calls):
+                if cancel.is_set():
+                    break
+                fn = tc["function"]["name"]
+                try:
+                    fn_args = json.loads(tc["function"].get("arguments") or "{}")
+                except Exception:
+                    fn_args = {}
+                with JOBS_LOCK:
+                    JOBS[sid]["detail"] = f"Running {fn}..."
+                    JOBS[sid]["tool_started_at"] = time.time()
+                if fn == "update_plan" and isinstance(fn_args.get("steps"), list):
+                    session["plan"] = fn_args["steps"]
+                    save_session(session)
+                if fn in ("write_file", "edit_file", "delete_file", "move_file"):
+                    for pk in ("path", "src", "dst"):
+                        if fn_args.get(pk):
+                            rp = resolve_path(fn_args[pk], workdir)
+                            for ck in [k for k in read_cache if k[0] == rp]:
+                                read_cache.pop(ck, None)
+                fail_sig = (fn, json.dumps(fn_args, sort_keys=True))
+                cmd_norm = re.sub(r"\s+", " ", str(fn_args.get("command") or "")).strip()
+                action_key = (fn, str(fn_args.get("action") or fn_args.get("url") or fn_args.get("path") or cmd_norm), str(fn_args.get("element_id") or fn_args.get("selector") or ""))
+                read_key = None
+                if fn == "read_file" and fn_args.get("path"):
+                    read_key = (resolve_path(fn_args["path"], workdir), int(fn_args.get("start_line") or 1), int(fn_args.get("end_line") or 0))
+                if fail_sig == last_fail_sig and repeat_fail_count >= 3:
+                    result = (
+                        f"ERROR: [Loop Breaker — Hard Block] Refused to execute identical failing call `{fn}` "
+                        f"({repeat_fail_count + 1}x in a row). You MUST change arguments, use a different tool, or report the blocker."
+                    )
+                    meta = {}
+                elif read_key and read_key in read_cache and (step - read_cache[read_key]) <= 18:
+                    result = (
+                        f"[Loop Breaker — Redundant Read Blocked]: You already read `{fn_args.get('path')}` "
+                        f"(lines {read_key[1]}..{read_key[2] or 'end'}) at step {read_cache[read_key] + 1} and it has not changed. "
+                        "Use the content already in context and move directly to planning, editing, or verification."
+                    )
+                    meta = {}
+                elif fn == "delegate_task":
+                    sub_task = fn_args.get("task", "")
+                    if acquire_llm_slot(sid, cancel):
+                        try:
+                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel)
+                        finally:
+                            release_llm_slot(sid, acquired=True)
+                    else:
+                        result = "Sub-agent cancelled."
+                    meta = {}
+                else:
+                    result, meta = execute_tool(fn, fn_args, workdir, sid=sid)
+                    if read_key and not _is_tool_failure(result):
+                        read_cache[read_key] = step
+                with JOBS_LOCK:
+                    JOBS[sid]["tool_started_at"] = 0
+                # Loop Breaker: detect repeated failing calls, repeated low-progress calls, AND same-URL browser stagnation
+                recent_tool_sigs.append(fail_sig)
+                if len(recent_tool_sigs) > 8:
+                    recent_tool_sigs.pop(0)
+                recent_tool_actions.append(action_key)
+                if len(recent_tool_actions) > 10:
+                    recent_tool_actions.pop(0)
+
+                if fn == "browser_action":
+                    m_url = re.search(r"(?m)^URL:\s*(\S+)", str(result or ""))
+                    cur_burl = m_url.group(1) if m_url else last_browser_url
+                    if cur_burl and cur_burl == last_browser_url and fn_args.get("action") != "open":
+                        same_url_browser_streak += 1
+                    else:
+                        last_browser_url = cur_burl
+                        same_url_browser_streak = 1
+                else:
+                    same_url_browser_streak = 0
+
+                if _is_tool_failure(result):
+                    if fail_sig == last_fail_sig:
+                        repeat_fail_count += 1
+                    else:
+                        last_fail_sig = fail_sig
+                        repeat_fail_count = 1
+                    if repeat_fail_count >= 2:
+                        stall_streak += 1
+                        result += (
+                            "\n\n[Loop Breaker]: This exact tool call just failed "
+                            f"{repeat_fail_count} times in a row. Do NOT retry it unchanged — "
+                            "change arguments, inspect the root cause, or switch approach."
+                        )
+                else:
+                    last_fail_sig = None
+                    repeat_fail_count = 0
+                    if recent_tool_sigs[-4:].count(fail_sig) >= 2:
+                        stall_streak += 1
+                        result += (
+                            "\n\n[Loop Breaker]: You just repeated this EXACT tool call with the same arguments. "
+                            "Stop repeating it — synthesize what you already learned or change strategy."
+                        )
+                    elif recent_tool_actions[-6:].count(action_key) >= 3:
+                        stall_streak += 1
+                        result += (
+                            f"\n\n[Loop Breaker]: You have called `{fn}` with the same action/target 3+ times recently "
+                            "with no clear progress. Pause, step back, inspect root cause, or switch approach."
+                        )
+                    elif fn == "browser_action" and same_url_browser_streak >= 10:
+                        stall_streak += 1
+                        result += (
+                            f"\n\n[Loop Breaker — Page Stagnation]: You have run {same_url_browser_streak} consecutive browser actions "
+                            f"on `{last_browser_url}` without navigating or completing the workflow. "
+                            "Stop clicking blindly — analyze what is blocking progress, use another tool (e.g. fetch_url/run_command), or move on."
+                        )
+                    else:
+                        stall_streak = 0
+                if zero_think_streak >= 3 and tc_idx == len(tool_calls) - 1:
+                    result += (
+                        "\n\n[Reflection Required]: You executed 3+ consecutive tool calls with zero reasoning or explanation. "
+                        "Before your next tool call, explicitly analyze what you observed, check your Active Plan, and state your exact next hypothesis."
+                    )
+                # Spool large raw outputs to scratchpad so zero evidence is lost when compacted
+                result = spool_large_tool_output(sid, fn, result)
+                t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args, "content": result, "ts": datetime.datetime.now().isoformat()}
+                if meta.get("image_url"):
+                    t_msg["image_url"] = meta["image_url"]
+                session["messages"].append(t_msg)
+                # Only inject a visual screenshot message when the model explicitly requests action='screenshot'
+                # (live split-screen UI still updates via t_msg['image_url']; avoids fake user turns breaking Qwen tool chains!)
+                b_act = (fn_args.get("action") or "").lower() if fn == "browser_action" else ""
+                if meta.get("image") and (fn != "browser_action" or b_act == "screenshot"):
+                    session["messages"].append({
+                        "role": "user",
+                        "content": f"[Browser screenshot from {fn}]",
+                        "images": [meta["image"]],
+                        "attachments": [],
+                        "hidden_obs": True,
+                        "ts": datetime.datetime.now().isoformat(),
+                    })
+                save_session(session)
+            if _drain_queued_user_msgs(session):
+                stall_streak = 0
+            step += 1
+            if stall_streak >= 2:
+                break
+
+        # If the agent hit max_steps or stalled while still calling tools, force one clean final answer with tools disabled
+        if last_had_tools and not cancel.is_set():
+            with JOBS_LOCK:
+                if sid in JOBS:
+                    JOBS[sid]["detail"] = "Wrapping up final answer..."
+                    JOBS[sid]["live_content"] = ""
+                    JOBS[sid]["live_reasoning"] = ""
+                    JOBS[sid]["tool_started_at"] = 0
+            acquired = acquire_llm_slot(sid, cancel)
+            if acquired:
+                try:
+                    llm_msgs = build_llm_messages(session, cfg)
+                    llm_msgs.append({
+                        "role": "user",
+                        "content": "Stop calling tools now and give a clear, direct, complete answer summarizing everything you found or accomplished so far.",
+                    })
+                    c_fin, r_fin, _, tps_fin = stream_llm_turn(cfg, llm_msgs, [], cancel, on_chunk, on_conn)
+                    if c_fin or r_fin:
+                        fin_msg = {"role": "assistant", "content": c_fin, "reasoning": r_fin, "ts": datetime.datetime.now().isoformat()}
+                        if tps_fin:
+                            fin_msg["tps"] = round(tps_fin, 1)
+                        session["messages"].append(fin_msg)
+                        save_session(session)
+                finally:
+                    release_llm_slot(sid, acquired=True)
+                    with JOBS_LOCK:
+                        if sid in JOBS:
+                            JOBS[sid]["queue_pos"] = 0
+
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "stopped" if cancel.is_set() else "done"
+            JOBS[sid]["detail"] = "Stopped" if cancel.is_set() else "Done"
+            JOBS[sid]["tool_started_at"] = 0
+            JOBS[sid]["queue_pos"] = 0
+    except LLMHTTPError as e:
+        err = str(e)
+        session = load_session(sid)
+        if session:
+            session["messages"].append({"role": "error", "content": err, "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "error"
+            JOBS[sid]["detail"] = err[:120]
+    except urllib.error.HTTPError as e:
+        err = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:500]}"
+        session = load_session(sid)
+        if session:
+            session["messages"].append({"role": "error", "content": err, "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "error"
+            JOBS[sid]["detail"] = err[:120]
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        session = load_session(sid)
+        if session:
+            session["messages"].append({"role": "error", "content": err, "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+        with JOBS_LOCK:
+            JOBS[sid]["status"] = "error"
+            JOBS[sid]["detail"] = err[:120]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _check_auth(self):
+        """Returns (ok, set_cookie_token). Always allowed when MADRIGAL_AUTH_TOKEN is unset (local mode)."""
+        if not AUTH_TOKEN:
+            return True, False
+        import hmac
+        from http.cookies import SimpleCookie
+        hdr = (self.headers.get("X-Madrigal-Token") or "").strip()
+        if hdr and hmac.compare_digest(hdr, AUTH_TOKEN):
+            return True, False
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer ") and hmac.compare_digest(auth[7:].strip(), AUTH_TOKEN):
+            return True, False
+        ck_raw = self.headers.get("Cookie") or ""
+        if ck_raw:
+            ck = SimpleCookie()
+            try:
+                ck.load(ck_raw)
+                if "madrigal_token" in ck and hmac.compare_digest(ck["madrigal_token"].value, AUTH_TOKEN):
+                    return True, False
+            except Exception:
+                pass
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        qtok = (qs.get("token") or [""])[0].strip()
+        if qtok and hmac.compare_digest(qtok, AUTH_TOKEN):
+            return True, True
+        return False, False
+
+    def _origin_ok(self):
+        if AUTH_TOKEN:
+            # Remote token-protected mode allows requests matching the active Host header (e.g. trycloudflare.com)
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            host = (self.headers.get("Host") or "").strip().lower()
+            o_host = urllib.parse.urlparse(origin).netloc.lower()
+            return o_host == host or origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+        origin = self.headers.get("Origin")
+        return (not origin) or origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+
+    def _send_json(self, code, obj):
+        try:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
+
+    def _read_json(self):
+        n = int(self.headers.get("Content-Length") or "0")
+        if n > MAX_UPLOAD_BYTES:
+            raise ValueError("Payload too large (>30 MB)")
+        return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+    def do_GET(self):
+        auth_ok, set_cookie = self._check_auth()
+        if not auth_ok:
+            return self._send_json(401, {"error": "unauthorized — open with ?token=YOUR_SECRET"})
+        if not self._origin_ok():
+            return self._send_json(403, {"error": "forbidden origin"})
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            with open(UI_PATH, "rb") as f:
+                body = f.read()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                if set_cookie and AUTH_TOKEN:
+                    self.send_header("Set-Cookie", f"madrigal_token={AUTH_TOKEN}; Path=/; HttpOnly; SameSite=Lax")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                pass
+            return
+
+        if path.startswith("/assets/"):
+            fn = path.split("/", 2)[2]
+            if not safe_id(fn):
+                return self._send_json(400, {"error": "bad filename"})
+            fp = os.path.join(BASE_DIR, "assets", fn)
+            if not os.path.isfile(fp):
+                return self._send_json(404, {"error": "not found"})
+            with open(fp, "rb") as f:
+                body = f.read()
+            ctype = mimetypes.guess_type(fp)[0] or "application/octet-stream"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-cache, must-revalidate")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                pass
+            return
+
+        if path.startswith("/uploads/"):
+            fn = path.split("/", 2)[2]
+            if not safe_id(fn):
+                return self._send_json(400, {"error": "bad filename"})
+            fp = os.path.join(UPLOADS_DIR, fn)
+            if not os.path.exists(fp):
+                return self._send_json(404, {"error": "not found"})
+            with open(fp, "rb") as f:
+                body = f.read()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", mimetypes.guess_type(fp)[0] or "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                pass
+            return
+
+        if path == "/api/config":
+            return self._send_json(200, _config_with_effective_ctx(load_config()))
+
+        if path == "/api/providers":
+            return self._send_json(200, {"providers": PROVIDER_PRESETS})
+
+        if path == "/api/usage":
+            cfg = load_config()
+            sessions = []
+            total_msgs = 0
+            total_user = 0
+            total_asst = 0
+            total_tool_msgs = 0
+            total_tool_calls = 0
+            total_reasoning = 0
+            est_in_tok = 0
+            est_out_tok = 0
+            tps_vals = []
+            tool_counts = {}
+            agent_sessions = 0
+            chat_sessions = 0
+            if os.path.isdir(SESSIONS_DIR):
+                for fn in os.listdir(SESSIONS_DIR):
+                    if not fn.endswith(".json"):
+                        continue
+                    try:
+                        with open(os.path.join(SESSIONS_DIR, fn), "r", encoding="utf-8") as f:
+                            s = json.load(f)
+                    except Exception:
+                        continue
+                    msgs = s.get("messages") or []
+                    mode = s.get("mode") or "chat"
+                    if mode == "agent":
+                        agent_sessions += 1
+                    else:
+                        chat_sessions += 1
+                    s_chars = 0
+                    s_tools = 0
+                    for m in msgs:
+                        total_msgs += 1
+                        role = m.get("role")
+                        c_len = len(str(m.get("content") or ""))
+                        r_len = len(str(m.get("reasoning") or ""))
+                        tc = m.get("tool_calls") or []
+                        tc_len = len(json.dumps(tc)) if tc else 0
+                        s_chars += c_len + r_len + tc_len
+                        if role == "user":
+                            total_user += 1
+                            est_in_tok += (c_len // 4)
+                        elif role == "assistant":
+                            total_asst += 1
+                            est_out_tok += ((c_len + r_len + tc_len) // 4)
+                            if r_len > 0:
+                                total_reasoning += 1
+                            if m.get("tps"):
+                                try:
+                                    tps_vals.append(float(m["tps"]))
+                                except Exception:
+                                    pass
+                            for call in tc:
+                                total_tool_calls += 1
+                                s_tools += 1
+                                tn = (call.get("function") or {}).get("name") or "unknown"
+                                tool_counts[tn] = tool_counts.get(tn, 0) + 1
+                        elif role == "tool":
+                            total_tool_msgs += 1
+                            est_in_tok += (c_len // 4)
+                    sessions.append({
+                        "id": s.get("id") or fn[:-5],
+                        "title": (s.get("title") or "Untitled")[:48],
+                        "mode": mode,
+                        "messages": len(msgs),
+                        "tool_calls": s_tools,
+                        "approx_tokens": s_chars // 4,
+                        "updated_at": s.get("updated_at") or "",
+                    })
+            sessions.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+            top_tools = sorted(tool_counts.items(), key=lambda kv: kv[1], reverse=True)[:8]
+            avg_tps = round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0.0
+            return self._send_json(200, {
+                "provider": cfg.get("provider") or "colab",
+                "model": cfg.get("model") or "",
+                "effective_context_limit": _resolve_context_limit(cfg),
+                "model_max_output_tokens": _infer_max_output_tokens(cfg.get("model") or "", cfg.get("provider") or ""),
+                "connected_providers": len(cfg.get("provider_profiles") or {}) or 1,
+                "sessions_total": len(sessions),
+                "sessions_agent": agent_sessions,
+                "sessions_chat": chat_sessions,
+                "messages_total": total_msgs,
+                "messages_user": total_user,
+                "messages_assistant": total_asst,
+                "messages_tool": total_tool_msgs,
+                "tool_calls_total": total_tool_calls,
+                "reasoning_turns": total_reasoning,
+                "est_input_tokens": est_in_tok,
+                "est_output_tokens": est_out_tok,
+                "est_total_tokens": est_in_tok + est_out_tok,
+                "avg_tps": avg_tps,
+                "top_tools": [{"name": k, "count": v} for k, v in top_tools],
+                "recent_sessions": sessions[:8],
+            })
+
+        if path == "/api/models/all":
+            cfg = load_config()
+            profiles = cfg.get("provider_profiles") or {}
+            ctx_cache = cfg.get("model_context_limits") or {}
+            preset_map = {p["id"]: p for p in PROVIDER_PRESETS}
+            qs = urllib.parse.parse_qs(parsed.query)
+            do_refresh = (qs.get("refresh") or ["0"])[0] == "1"
+            cur_prov = cfg.get("provider") or "colab"
+            cur_model = cfg.get("model") or ""
+            # Collect all configured providers (active + saved profiles with base_url)
+            configured_ids = []
+            if cur_prov not in configured_ids:
+                configured_ids.append(cur_prov)
+            for pid, prof in profiles.items():
+                if pid not in configured_ids and isinstance(prof, dict) and (prof.get("base_url") or (preset_map.get(pid) or {}).get("base_url")):
+                    if prof.get("api_key") or not (preset_map.get(pid) or {}).get("needs_key", False):
+                        configured_ids.append(pid)
+            cached_lists = dict(cfg.get("provider_models_cache") or {})
+            items = []
+            errors = {}
+            cache_dirty = False
+            for pid in configured_ids:
+                preset = preset_map.get(pid) or {"id": pid, "label": pid, "base_url": "", "default_model": "", "needs_key": False}
+                prof = profiles.get(pid) or {}
+                base_url = (prof.get("base_url") or (cfg.get("base_url") if pid == cur_prov else "") or preset.get("base_url") or "").strip()
+                api_key = prof.get("api_key") if "api_key" in prof else (cfg.get("api_key") if pid == cur_prov else "")
+                saved_model = (prof.get("model") or (cur_model if pid == cur_prov else "") or preset.get("default_model") or "").strip()
+                models_for_p = list(cached_lists.get(pid) or [])
+                if do_refresh and base_url and (api_key or not preset.get("needs_key", False)):
+                    try:
+                        fetched, meta = _fetch_provider_models(base_url, api_key, pid, timeout=8)
+                        models_for_p = fetched
+                        cached_lists[pid] = fetched
+                        cache_dirty = True
+                        if meta:
+                            ctx_cache.update(meta)
+                    except Exception as e:
+                        errors[pid] = str(e)
+                if saved_model and saved_model not in models_for_p:
+                    models_for_p.insert(0, saved_model)
+                items.append({
+                    "provider": pid,
+                    "label": preset.get("label") or pid,
+                    "base_url": base_url,
+                    "has_key": bool(api_key),
+                    "active_model": saved_model,
+                    "models": [
+                        {
+                            "id": m,
+                            "context_limit": int(ctx_cache.get(m)) if isinstance(ctx_cache.get(m), (int, float)) else _infer_context_limit(m, pid),
+                            "active": (pid == cur_prov and m == cur_model),
+                        }
+                        for m in models_for_p
+                    ],
+                })
+            if cache_dirty:
+                save_config({"provider_models_cache": cached_lists, "model_context_limits": ctx_cache})
+            return self._send_json(200, {
+                "current": {"provider": cur_prov, "model": cur_model, "effective_context_limit": _resolve_context_limit(cfg)},
+                "providers": items,
+                "errors": errors,
+            })
+
+        if path == "/api/health":
+            return self._send_json(200, _check_provider_health(load_config(), timeout=5))
+
+        if path == "/api/doctor":
+            import importlib.util
+            bins = {b: bool(shutil.which(b)) for b in [
+                "python", "node", "npx", "uvx", "git", "gh", "vercel", "netlify",
+                "wrangler", "firebase", "railway", "docker", "openssl", "curl",
+                "rg", "jq", "strings", "file", "tshark", "r2", "gdb",
+            ]}
+            py_mods = {}
+            for label, mod in [
+                ("pycryptodome", "Crypto"), ("sympy", "sympy"), ("z3-solver", "z3"),
+                ("capstone", "capstone"), ("scapy", "scapy"), ("pefile", "pefile"),
+                ("pyelftools", "elftools"), ("pymupdf", "fitz"), ("pillow", "PIL"),
+                ("playwright", "playwright"), ("faster-whisper", "faster_whisper"),
+            ]:
+                py_mods[label] = importlib.util.find_spec(mod) is not None
+            mcp = MCP_MANAGER.status()
+            return self._send_json(200, {
+                "os": f"{os.name} ({sys.platform})",
+                "colab_online": _colab_is_online(load_config(), timeout=3),
+                "bins": bins,
+                "python_packages": py_mods,
+                "mcp_active_tools": len(mcp.get("active_tools") or []),
+                "mcp_servers": len(mcp.get("servers") or []),
+                "skills_indexed": len(load_skills_index()),
+            })
+
+        if path == "/api/skills":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip().lower()
+            idx = load_skills_index()
+            items = [{"id": v["id"], "name": v["name"], "description": v["description"]} for v in idx.values() if not q or q in v["id"].lower() or q in v["description"].lower()]
+            items.sort(key=lambda x: x["id"])
+            return self._send_json(200, {"total": len(idx), "skills": items[:80]})
+
+        if path == "/api/memory":
+            return self._send_json(200, {"memory": load_user_memory().replace("\n\n[Persistent User Memory]\n", "").strip()})
+
+        if path == "/api/schedules":
+            return self._send_json(200, {"schedules": load_schedules()})
+
+        if path == "/api/approvals":
+            items = load_approvals()
+            pending = sum(1 for x in items if x.get("status") == "pending")
+            return self._send_json(200, {"approvals": items, "pending": pending})
+
+        if path == "/api/mcp":
+            MCP_MANAGER.ensure_loaded()
+            return self._send_json(200, MCP_MANAGER.status())
+
+        if path == "/api/terminal/info":
+            return self._send_json(200, {"os": f"{os.name} ({sys.platform})", "linux": detect_linux_env(), "remote_linux": {"configured": False, "url": ""}})
+
+        if path == "/api/jobs":
+            with JOBS_LOCK:
+                snap = {
+                    k: {
+                        "status": v["status"],
+                        "step": v["step"],
+                        "max_steps": v["max_steps"],
+                        "detail": v["detail"],
+                        "elapsed": round(time.time() - v["started_at"], 1),
+                        "queue_pos": v.get("queue_pos", 0),
+                        "live_tps": v.get("live_tps", 0),
+                        "tool_elapsed": round(time.time() - v["tool_started_at"], 1) if v.get("tool_started_at") else 0,
+                    }
+                    for k, v in JOBS.items()
+                }
+            return self._send_json(200, {"jobs": snap, "browser": LIVE_BROWSER.state})
+
+        if path == "/api/browser/state":
+            return self._send_json(200, LIVE_BROWSER.state)
+
+        if path == "/api/files":
+            qs = urllib.parse.parse_qs(parsed.query)
+            wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
+            return self._send_json(200, {"dir": wd, "entries": list_workspace_tree(wd)})
+
+        if path == "/api/file":
+            qs = urllib.parse.parse_qs(parsed.query)
+            wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
+            rel = (qs.get("path") or [""])[0]
+            wd_abs = os.path.abspath(wd)
+            fp_abs = os.path.abspath(os.path.normpath(os.path.join(wd, rel)))
+            if os.path.commonpath([wd_abs, fp_abs]) != wd_abs or not os.path.isfile(fp_abs):
+                return self._send_json(404, {"error": "not found"})
+            with open(fp_abs, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read(120_000)
+            return self._send_json(200, {"path": rel, "content": content, "size": os.path.getsize(fp_abs)})
+
+        if path == "/api/git":
+            qs = urllib.parse.parse_qs(parsed.query)
+            wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
+            st = subprocess.run(["git", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10)
+            df = subprocess.run(["git", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10)
+            return self._send_json(200, {"ok": st.returncode == 0, "status": (st.stdout + st.stderr).strip(), "diff": (df.stdout + df.stderr).strip()[:8000]})
+
+        if path == "/api/sessions":
+            qs = urllib.parse.parse_qs(parsed.query)
+            return self._send_json(200, {"sessions": list_sessions((qs.get("q") or [""])[0]), "storage_dir": SESSIONS_DIR})
+
+        if path.startswith("/api/sessions/") and path.endswith("/diff"):
+            sid = path.split("/", 4)[3]
+            return self._send_json(200, {"diff": session_diff(sid)}) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
+
+        if path.startswith("/api/sessions/") and path.endswith("/stats"):
+            sid = path.split("/", 4)[3]
+            s = load_session(sid) if safe_id(sid) else None
+            if not s:
+                return self._send_json(404, {"error": "not found"})
+            msgs = s.get("messages", [])
+            total_chars = sum(len(str(m.get("content", ""))) for m in msgs)
+            tool_calls = sum(len(m.get("tool_calls") or []) for m in msgs if m.get("role") == "assistant")
+            tps_vals = [m["tps"] for m in msgs if m.get("tps")]
+            cidx = os.path.join(CHECKPOINTS_DIR, sid, "index.json")
+            ckpts = len(json.load(open(cidx, encoding="utf-8"))) if os.path.exists(cidx) else 0
+            return self._send_json(200, {
+                "messages": len(msgs),
+                "approx_tokens": total_chars // 4,
+                "tool_calls": tool_calls,
+                "avg_tps": round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else 0,
+                "checkpoints": ckpts,
+            })
+
+        if path.startswith("/api/sessions/") and path.endswith("/export"):
+            sid = path.split("/", 4)[3]
+            s = load_session(sid) if safe_id(sid) else None
+            if not s:
+                return self._send_json(404, {"error": "not found"})
+            md = session_to_markdown(s).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{sid}.md"')
+            self.send_header("Content-Length", str(len(md)))
+            self.end_headers()
+            self.wfile.write(md)
+            return
+
+        if path.startswith("/api/sessions/"):
+            sid = path.split("/", 3)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"error": "bad id"})
+            s = load_session(sid)
+            if not s:
+                return self._send_json(404, {"error": "not found"})
+            with JOBS_LOCK:
+                j = JOBS.get(sid)
+                if j and j["status"] == "running":
+                    s["job"] = {
+                        "status": "running", "step": j["step"], "max_steps": j["max_steps"],
+                        "detail": j["detail"], "elapsed": round(time.time() - j["started_at"], 1),
+                        "live_content": j["live_content"], "live_reasoning": j["live_reasoning"],
+                        "live_tps": j.get("live_tps", 0), "queue_pos": j.get("queue_pos", 0),
+                        "tool_elapsed": round(time.time() - j["tool_started_at"], 1) if j.get("tool_started_at") else 0,
+                    }
+                elif j:
+                    s["job"] = {"status": j["status"], "detail": j["detail"]}
+            return self._send_json(200, s)
+
+        return self._send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        auth_ok, _ = self._check_auth()
+        if not auth_ok:
+            return self._send_json(401, {"error": "unauthorized"})
+        if not self._origin_ok():
+            return self._send_json(403, {"error": "forbidden origin"})
+        path = urllib.parse.urlparse(self.path).path
+
+        if path == "/api/memory":
+            body = self._read_json()
+            if body.get("replace") is not None:
+                os.makedirs(DATA_DIR, exist_ok=True)
+                with LOCK:
+                    with open(MEMORY_PATH, "w", encoding="utf-8") as f:
+                        f.write(str(body["replace"]))
+                return self._send_json(200, {"ok": True})
+            ok = append_user_memory(body.get("fact", ""))
+            return self._send_json(200, {"ok": ok})
+
+        if path == "/api/schedules":
+            body = self._read_json()
+            sc = add_schedule(body.get("name", ""), body.get("prompt", ""), body.get("every_minutes", 60), body.get("mode", "agent"), body.get("workdir"))
+            return self._send_json(200, {"ok": True, "schedule": sc})
+
+        if path == "/api/mcp/reload":
+            return self._send_json(200, MCP_MANAGER.reload())
+
+        if path == "/api/terminal/run":
+            body = self._read_json()
+            res = run_terminal_command(
+                body.get("command", ""),
+                workdir=body.get("workdir") or load_config().get("default_workdir") or BASE_DIR,
+                shell=body.get("shell") or "auto",
+                distro=body.get("distro") or "",
+                timeout=body.get("timeout") or 60,
+            )
+            return self._send_json(200, res)
+
+        if path == "/api/mcp/toggle":
+            body = self._read_json()
+            name = (body.get("name") or "").strip()
+            enabled = bool(body.get("enabled", False))
+            cfg = ensure_mcp_config()
+            servers = cfg.setdefault("servers", {})
+            if name not in servers:
+                return self._send_json(404, {"error": f"Unknown MCP server: {name}"})
+            servers[name]["enabled"] = enabled
+            with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2)
+            return self._send_json(200, MCP_MANAGER.set_enabled(name, enabled, servers[name]))
+
+        if path == "/api/mcp/save":
+            body = self._read_json()
+            name = re.sub(r"[^a-zA-Z0-9_-]", "-", (body.get("name") or "").strip())[:40]
+            if not name:
+                return self._send_json(400, {"error": "Server name is required"})
+            url = (body.get("url") or "").strip()
+            cmd = (body.get("command") or "").strip()
+            args_raw = body.get("args")
+            if isinstance(args_raw, str):
+                args = [a for a in args_raw.split() if a]
+            elif isinstance(args_raw, list):
+                args = [str(a) for a in args_raw]
+            else:
+                args = []
+            if not url and not cmd:
+                return self._send_json(400, {"error": "Provide either a Command (stdio) or URL (HTTP)"})
+            cfg = ensure_mcp_config()
+            servers = cfg.setdefault("servers", {})
+            entry = {
+                "enabled": bool(body.get("enabled", True)),
+                "description": (body.get("description") or "").strip()[:200],
+            }
+            if url:
+                entry["url"] = url
+            else:
+                entry["command"] = cmd
+                entry["args"] = args
+                entry["env"] = {}
+            servers[name] = entry
+            with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2)
+            return self._send_json(200, MCP_MANAGER.reload())
+
+        if path == "/api/approvals":
+            body = self._read_json()
+            if body.get("id") and body.get("decision") in ("approved", "rejected"):
+                items = load_approvals()
+                found = None
+                for it in items:
+                    if it.get("id") == body["id"]:
+                        it["status"] = body["decision"]
+                        it["decided_at"] = datetime.datetime.now().isoformat()
+                        found = it
+                        break
+                if not found:
+                    return self._send_json(404, {"error": "approval not found"})
+                save_approvals(items)
+                return self._send_json(200, {"ok": True, "approval": found})
+            ap = add_approval(
+                body.get("title", ""),
+                body.get("action_summary", ""),
+                body.get("target_url", ""),
+                body.get("draft_text", ""),
+                body.get("session_id", ""),
+            )
+            return self._send_json(200, {"ok": True, "approval": ap})
+
+        if path == "/api/providers/save":
+            body = self._read_json()
+            pid = (body.get("provider") or "").strip().lower()
+            if not pid:
+                return self._send_json(400, {"ok": False, "error": "provider id required"})
+            cfg = load_config()
+            profiles = dict(cfg.get("provider_profiles") or {})
+            preset_map = {p["id"]: p for p in PROVIDER_PRESETS}
+            preset = preset_map.get(pid) or {}
+            base_url = (body.get("base_url") or preset.get("base_url") or "").strip()
+            api_key = (body.get("api_key") or "").strip()
+            model = (body.get("model") or preset.get("default_model") or "").strip()
+            if not base_url:
+                return self._send_json(400, {"ok": False, "error": "API Base URL required"})
+            profiles[pid] = {"base_url": base_url, "api_key": api_key, "model": model}
+            updates = {"provider_profiles": profiles}
+            if body.get("set_active", False):
+                updates.update({
+                    "provider": pid,
+                    "base_url": base_url,
+                    "api_key": api_key,
+                    "model": model,
+                    "context_limit_mode": "auto",
+                })
+            # Optionally auto-fetch models right away when saving a connected provider
+            fetch_err = ""
+            fetched_count = 0
+            if body.get("fetch_models", True) and (api_key or not preset.get("needs_key", False)):
+                try:
+                    models, meta = _fetch_provider_models(base_url, api_key, pid, timeout=8)
+                    pc = dict(cfg.get("provider_models_cache") or {})
+                    pc[pid] = models
+                    updates["provider_models_cache"] = pc
+                    fetched_count = len(models)
+                    if meta:
+                        ml = dict(cfg.get("model_context_limits") or {})
+                        ml.update(meta)
+                        updates["model_context_limits"] = ml
+                except Exception as e:
+                    fetch_err = str(e)
+            saved = save_config(updates)
+            return self._send_json(200, {
+                "ok": True,
+                "config": _config_with_effective_ctx(saved),
+                "fetched_count": fetched_count,
+                "fetch_error": fetch_err,
+            })
+
+        if path == "/api/presets/save":
+            body = self._read_json()
+            name = (body.get("name") or "").strip()
+            if not name:
+                return self._send_json(400, {"ok": False, "error": "Preset name is required"})
+            cfg = load_config()
+            presets = list(cfg.get("agent_presets") or [])
+            pid = (body.get("id") or "").strip() or ("preset_" + uuid.uuid4().hex[:8])
+            entry = {
+                "id": pid,
+                "name": name,
+                "description": (body.get("description") or "").strip(),
+                "reasoning_effort": (body.get("reasoning_effort") or "medium").strip().lower(),
+                "temperature": float(body.get("temperature", 0.6)),
+                "max_steps": max(1, min(50, int(body.get("max_steps", 20)))),
+                "review_policy": (body.get("review_policy") or "ask_risky").strip(),
+                "terminal_policy": (body.get("terminal_policy") or "auto_safe").strip(),
+                "browser_policy": (body.get("browser_policy") or "enabled").strip(),
+                "system_prompt": body.get("system_prompt") or "",
+            }
+            if body.get("provider"):
+                entry["provider"] = str(body.get("provider")).strip()
+            if body.get("model"):
+                entry["model"] = str(body.get("model")).strip()
+            idx = next((i for i, x in enumerate(presets) if x.get("id") == pid), -1)
+            if idx >= 0:
+                presets[idx] = entry
+            else:
+                presets.append(entry)
+            saved = save_config({"agent_presets": presets})
+            return self._send_json(200, {"ok": True, "preset": entry, "config": _config_with_effective_ctx(saved)})
+
+        if path == "/api/presets/apply":
+            body = self._read_json()
+            pid = (body.get("id") or "").strip()
+            cfg = load_config()
+            presets = list(cfg.get("agent_presets") or [])
+            preset = next((x for x in presets if x.get("id") == pid), None)
+            if not preset:
+                return self._send_json(404, {"ok": False, "error": "Preset not found"})
+            updates = {
+                "active_preset_id": pid,
+                "system_prompt": preset.get("system_prompt", cfg.get("system_prompt", "")),
+                "temperature": float(preset.get("temperature", cfg.get("temperature", 0.6))),
+                "reasoning_effort": preset.get("reasoning_effort", cfg.get("reasoning_effort", "medium")),
+                "max_steps": int(preset.get("max_steps", cfg.get("max_steps", 20))),
+                "review_policy": preset.get("review_policy", cfg.get("review_policy", "ask_risky")),
+                "terminal_policy": preset.get("terminal_policy", cfg.get("terminal_policy", "auto_safe")),
+                "browser_policy": preset.get("browser_policy", cfg.get("browser_policy", "enabled")),
+            }
+            saved = save_config(updates)
+            return self._send_json(200, {"ok": True, "preset": preset, "config": _config_with_effective_ctx(saved)})
+
+        if path == "/api/config":
+            return self._send_json(200, _config_with_effective_ctx(save_config(self._read_json())))
+
+        if path == "/api/models":
+            body = self._read_json()
+            cfg = load_config()
+            base_url = (body.get("base_url") or cfg.get("base_url") or "").strip()
+            api_key = body.get("api_key") if "api_key" in body else (cfg.get("api_key") or "")
+            provider = (body.get("provider") or cfg.get("provider") or "").strip()
+            try:
+                models, meta = _fetch_provider_models(base_url, api_key, provider)
+                updates = {}
+                if meta:
+                    merged = dict(cfg.get("model_context_limits") or {})
+                    merged.update(meta)
+                    updates["model_context_limits"] = merged
+                if provider:
+                    pc = dict(cfg.get("provider_models_cache") or {})
+                    pc[provider] = models
+                    updates["provider_models_cache"] = pc
+                if updates:
+                    save_config(updates)
+                return self._send_json(200, {"ok": True, "models": models, "model_meta": meta, "count": len(models)})
+            except urllib.error.HTTPError as e:
+                err_text = e.read().decode("utf-8", errors="replace")[:300]
+                return self._send_json(200, {"ok": False, "error": f"HTTP {e.code}: {err_text or e.reason}", "models": [], "model_meta": {}})
+            except Exception as e:
+                return self._send_json(200, {"ok": False, "error": str(e), "models": [], "model_meta": {}})
+
+        if path == "/api/model/switch":
+            body = self._read_json()
+            cfg = load_config()
+            profiles = dict(cfg.get("provider_profiles") or {})
+            preset_map = {p["id"]: p for p in PROVIDER_PRESETS}
+            # Ensure current active provider stays saved in profiles before switching away
+            cur_prov = (cfg.get("provider") or "colab").strip()
+            if cur_prov and cur_prov not in profiles:
+                profiles[cur_prov] = {
+                    "base_url": cfg.get("base_url") or "",
+                    "api_key": cfg.get("api_key") or "",
+                    "model": cfg.get("model") or "",
+                }
+            target_prov = (body.get("provider") or cur_prov).strip()
+            target_model = (body.get("model") or "").strip()
+            prof = dict(profiles.get(target_prov) or {})
+            preset = preset_map.get(target_prov) or {}
+            base_url = (body.get("base_url") or prof.get("base_url") or preset.get("base_url") or "").strip()
+            api_key = body.get("api_key") if "api_key" in body else (prof.get("api_key") if "api_key" in prof else (cfg.get("api_key") if target_prov == cur_prov else ""))
+            if not target_model:
+                target_model = (prof.get("model") or preset.get("default_model") or "").strip()
+            if not base_url:
+                return self._send_json(400, {"ok": False, "error": f"No base_url configured for provider '{target_prov}'"})
+            prof["base_url"] = base_url
+            prof["api_key"] = api_key
+            prof["model"] = target_model
+            profiles[target_prov] = prof
+            saved = save_config({
+                "provider": target_prov,
+                "base_url": base_url,
+                "api_key": api_key,
+                "model": target_model,
+                "provider_profiles": profiles,
+                "context_limit_mode": "auto",
+            })
+            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+
+        if path == "/api/health/test":
+            body = self._read_json()
+            cfg = load_config()
+            test_cfg = dict(cfg)
+            for k in ("provider", "base_url", "api_key", "model"):
+                if k in body:
+                    test_cfg[k] = body[k]
+            return self._send_json(200, _check_provider_health(test_cfg, timeout=8))
+
+        if path == "/api/browser/login":
+            body = self._read_json()
+            try:
+                res = LIVE_BROWSER.run({"action": "login_window", "url": body.get("url") or "https://studio.youtube.com"})
+                return self._send_json(200, {"ok": True, "text": res["text"]})
+            except Exception as e:
+                return self._send_json(500, {"ok": False, "error": str(e)})
+
+        if path == "/api/browser/action":
+            body = self._read_json()
+            try:
+                res = LIVE_BROWSER.run(body)
+                return self._send_json(200, {"ok": True, "text": res["text"], "state": LIVE_BROWSER.state})
+            except Exception as e:
+                return self._send_json(500, {"ok": False, "error": str(e)})
+
+        if path.startswith("/api/sessions/") and path.endswith("/undo"):
+            sid = path.split("/", 4)[3]
+            return self._send_json(200, undo_last_checkpoint(sid)) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
+
+        if path.startswith("/api/sessions/") and path.endswith("/fork"):
+            sid = path.split("/", 4)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"error": "bad id"})
+            src = load_session(sid)
+            if not src:
+                return self._send_json(404, {"error": "session not found"})
+            new_sid = "s_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
+            cloned = json.loads(json.dumps(src))
+            cloned["id"] = new_sid
+            cloned["title"] = f"[Fork] {src.get('title', 'Session')}"[:96]
+            cloned["pinned"] = False
+            cloned["created_at"] = datetime.datetime.now().isoformat()
+            cloned["updated_at"] = datetime.datetime.now().isoformat()
+            save_session(cloned)
+            return self._send_json(200, {"ok": True, "session_id": new_sid, "title": cloned["title"]})
+
+        if path.startswith("/api/sessions/") and path.endswith("/compact"):
+            sid = path.split("/", 4)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"error": "bad id"})
+            with JOBS_LOCK:
+                if sid in JOBS and JOBS[sid]["status"] == "running":
+                    return self._send_json(409, {"error": "Stop or wait for the active run before compacting."})
+            sess = load_session(sid)
+            if not sess:
+                return self._send_json(404, {"error": "session not found"})
+            msgs = sess.get("messages") or []
+            if len(msgs) <= 8:
+                return self._send_json(200, {"ok": False, "error": "Session is already compact (<= 8 messages)."})
+            # Keep last 6 messages verbatim, walking back past any orphaned tool results
+            split_idx = max(1, len(msgs) - 6)
+            while split_idx > 1 and msgs[split_idx].get("role") == "tool":
+                split_idx -= 1
+            older = msgs[:split_idx]
+            tail = msgs[split_idx:]
+            # Backup full pre-compact session under data/checkpoints/
+            try:
+                bak_path = os.path.join(CHECKPOINTS_DIR, f"{sid}_pre_compact_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+                with open(bak_path, "w", encoding="utf-8") as bf:
+                    json.dump(sess, bf, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+            cfg = load_config()
+            cancel_ev = threading.Event()
+            acquired = acquire_llm_slot(f"compact_{sid}", cancel_ev)
+            try:
+                summary = summarize_evicted_with_llm(cfg, sess.get("rolling_summary", ""), older, cancel_ev)
+            finally:
+                release_llm_slot(f"compact_{sid}", acquired=acquired)
+            if not summary:
+                summary = _extract_high_signal_digest(older, max_chars=2400)
+            first_user = next((m for m in older if m.get("role") == "user" and not m.get("hidden_obs")), None)
+            new_msgs = []
+            if first_user:
+                new_msgs.append(first_user)
+            new_msgs.append({
+                "role": "info",
+                "content": f"Manually compacted {len(older)} older messages into Working Memory Snapshot ({len(summary):,} chars). Kept last {len(tail)} messages verbatim.",
+                "ts": datetime.datetime.now().isoformat(),
+            })
+            new_msgs.extend(tail)
+            sess["messages"] = new_msgs
+            sess["rolling_summary"] = summary
+            sess["manual_compact"] = True
+            sess["summary_count"] = 0
+            save_session(sess)
+            return self._send_json(200, {"ok": True, "before": len(msgs), "after": len(new_msgs), "summary_chars": len(summary)})
+
+        if path.startswith("/api/jobs/") and path.endswith("/stop"):
+            sid = path.split("/", 4)[3]
+            conn = None
+            with JOBS_LOCK:
+                if sid in JOBS:
+                    JOBS[sid]["cancel"].set()
+                    JOBS[sid]["detail"] = "Stopping..."
+                    conn = JOBS[sid].get("conn")
+            if conn:
+                threading.Thread(target=_close_conn, args=(conn,), daemon=True).start()
+            # Only remove from queue if still waiting (pos > 1); active owner releases via finally
+            if get_queue_pos(sid) > 1:
+                release_llm_slot(sid, acquired=False)
+            return self._send_json(200, {"stopping": sid})
+
+        if path == "/api/set_workdir":
+            body = self._read_json()
+            p = (body.get("path") or "").strip()
+            if not p or not os.path.isdir(p):
+                return self._send_json(400, {"error": f"Folder does not exist: {p}"})
+            return self._send_json(200, {"ok": True, "config": remember_workdir(p)})
+
+        if path == "/api/pick_folder":
+            body = self._read_json()
+            selected = pick_folder_dialog(body.get("initial_dir") or load_config().get("default_workdir") or BASE_DIR)
+            if not selected:
+                return self._send_json(200, {"cancelled": True, "path": ""})
+            cfg_out = remember_workdir(selected) if body.get("set_default", True) else load_config()
+            return self._send_json(200, {"cancelled": False, "path": selected, "recent_workdirs": cfg_out.get("recent_workdirs", [])})
+
+        if path == "/api/attach_folder":
+            body = self._read_json()
+            fp = (body.get("path") or "").strip() or pick_folder_dialog(load_config().get("default_workdir") or BASE_DIR)
+            if not fp:
+                return self._send_json(200, {"cancelled": True})
+            try:
+                text, total_files, included = snapshot_folder(fp)
+                cfg_out = remember_workdir(fp)
+                return self._send_json(200, {"cancelled": False, "kind": "folder", "path": fp, "orig_name": os.path.basename(fp.rstrip("\\/")) or fp, "file_count": total_files, "included_files": included, "extracted_text": text, "recent_workdirs": cfg_out.get("recent_workdirs", [])})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+
+        if path == "/api/upload":
+            try:
+                body = self._read_json()
+                orig_name = os.path.basename(body.get("filename") or "file.bin")
+                mime = body.get("mime") or mimetypes.guess_type(orig_name)[0] or "application/octet-stream"
+                raw = base64.b64decode(body.get("data_b64") or "")
+                if len(raw) > MAX_UPLOAD_BYTES:
+                    return self._send_json(400, {"error": "File too large (>30 MB)"})
+                ext = os.path.splitext(orig_name)[1].lower()[:10]
+                if not re.fullmatch(r"\.[a-z0-9]+", ext or ""):
+                    ext = mimetypes.guess_extension(mime) or ".bin"
+                cfg = load_config()
+                if mime.startswith("image/") or ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                    comp_raw, comp_ext, orig_sz, new_sz, dims = compress_image(raw, orig_name)
+                    stored_name = f"u_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{comp_ext}"
+                    with open(os.path.join(UPLOADS_DIR, stored_name), "wb") as f: f.write(comp_raw)
+                    return self._send_json(200, {"kind": "image", "stored_name": stored_name, "orig_name": orig_name, "orig_bytes": orig_sz, "saved_bytes": new_sz, "dims": dims, "url": f"/uploads/{stored_name}"})
+                stored_name = f"u_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+                stored_path = os.path.join(UPLOADS_DIR, stored_name)
+                with open(stored_path, "wb") as f: f.write(raw)
+                if mime == "application/pdf" or ext == ".pdf":
+                    text, page_imgs, pages = extract_pdf(stored_path)
+                    return self._send_json(200, {"kind": "pdf", "stored_name": stored_name, "orig_name": orig_name, "pages": pages, "chars": len(text), "extracted_text": text, "page_images": page_imgs, "url": f"/uploads/{stored_name}"})
+                if mime.startswith("audio/") or ext in {".wav", ".mp3", ".m4a", ".ogg", ".webm", ".flac"}:
+                    transcript, lang = transcribe_audio_local(stored_path, cfg.get("whisper_model", "base"))
+                    return self._send_json(200, {"kind": "audio", "stored_name": stored_name, "orig_name": orig_name, "transcript": transcript, "language": lang, "url": f"/uploads/{stored_name}"})
+                text = compact_text(raw.decode("utf-8", errors="replace"), 12000)
+                return self._send_json(200, {"kind": "text", "stored_name": stored_name, "orig_name": orig_name, "chars": len(text), "extracted_text": text, "url": f"/uploads/{stored_name}"})
+            except Exception as e:
+                return self._send_json(500, {"error": f"{type(e).__name__}: {e}"})
+
+        if path == "/api/chat":
+            body = self._read_json()
+            cfg = load_config()
+            sid = body.get("session_id")
+            if not sid or not safe_id(sid):
+                sid = "s_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
+            with JOBS_LOCK:
+                is_already_running = (sid in JOBS and JOBS[sid]["status"] == "running")
+            mode = body.get("mode", "chat")
+            workdir = body.get("workdir") or cfg.get("default_workdir") or BASE_DIR
+            user_text = (body.get("message") or "").strip()
+            attachments = body.get("attachments") or []
+            goal_mode = bool(body.get("goal_mode", False))
+            persona = (body.get("persona") or cfg.get("persona") or "default").strip()
+            swarm_mode = bool(body.get("swarm_mode", False))
+            active_skill = (body.get("skill") or "").strip() or None
+            images = []
+            for att in attachments:
+                if att.get("kind") == "image" and safe_id(att.get("stored_name")):
+                    images.append(att["stored_name"])
+                elif att.get("kind") == "pdf":
+                    for pimg in att.get("page_images") or []:
+                        if safe_id(pimg): images.append(pimg)
+            if not user_text and not attachments:
+                return self._send_json(400, {"error": "empty message"})
+            if is_already_running:
+                q_msg = {"role": "user", "content": user_text, "attachments": attachments, "images": images, "ts": datetime.datetime.now().isoformat()}
+                with JOBS_LOCK:
+                    if sid in JOBS and JOBS[sid]["status"] == "running":
+                        JOBS[sid].setdefault("queued_msgs", []).append(q_msg)
+                        return self._send_json(200, {"queued": True, "session_id": sid})
+            # Auto-inject @file and @git mentions cleanly!
+            mention_blocks = []
+            for m in re.finditer(r"@([A-Za-z0-9_./\\-]+)", user_text):
+                tok = m.group(1)
+                if tok == "git" and os.path.isdir(workdir):
+                    st = subprocess.run(["git", "status", "-sb"], cwd=workdir, capture_output=True, text=True, timeout=8)
+                    df = subprocess.run(["git", "diff"], cwd=workdir, capture_output=True, text=True, timeout=8)
+                    mention_blocks.append(f"[@git]\n{st.stdout.strip()}\n{df.stdout[:6000]}")
+                else:
+                    fp = resolve_path(tok, workdir)
+                    if os.path.isfile(fp) and os.path.getsize(fp) <= 200 * 1024:
+                        try:
+                            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                                mention_blocks.append(f"[@{tok}]\n{compact_text(f.read(), 8000)}")
+                        except Exception:
+                            pass
+            if mention_blocks:
+                attachments.append({"kind": "text", "orig_name": "@mentions", "extracted_text": "\n\n".join(mention_blocks)})
+
+            title_src = user_text or (attachments[0].get("orig_name") if attachments else "New session")
+            session = load_session(sid) or {
+                "id": sid, "title": title_src[:52] + ("…" if len(title_src) > 52 else ""),
+                "mode": mode, "workdir": workdir,
+                "created_at": datetime.datetime.now().isoformat(),
+                "updated_at": datetime.datetime.now().isoformat(),
+                "messages": [],
+            }
+            session["mode"] = mode
+            session["workdir"] = workdir
+            session["persona"] = persona
+            if mode == "agent" and os.path.isdir(workdir):
+                remember_workdir(workdir)
+            if active_skill:
+                session["active_skill"] = active_skill
+            if not session["messages"]:
+                session["title"] = title_src[:52] + ("…" if len(title_src) > 52 else "")
+            session["messages"].append({"role": "user", "content": user_text, "attachments": attachments, "images": images, "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+            if swarm_mode:
+                threading.Thread(target=run_swarm_job, args=(sid, user_text, workdir), daemon=True).start()
+            else:
+                threading.Thread(target=run_job, args=(sid, mode, workdir, goal_mode, persona), daemon=True).start()
+            return self._send_json(200, {"started": True, "session_id": sid, "title": session["title"]})
+
+        return self._send_json(404, {"error": "not found"})
+
+    def do_PATCH(self):
+        auth_ok, _ = self._check_auth()
+        if not auth_ok:
+            return self._send_json(401, {"error": "unauthorized"})
+        if not self._origin_ok():
+            return self._send_json(403, {"error": "forbidden origin"})
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/sessions/"):
+            sid = path.split("/", 3)[3]
+            s = load_session(sid) if safe_id(sid) else None
+            if not s:
+                return self._send_json(404, {"error": "not found"})
+            body = self._read_json()
+            if "title" in body and str(body["title"]).strip(): s["title"] = str(body["title"]).strip()[:100]
+            if "pinned" in body: s["pinned"] = bool(body["pinned"])
+            if "persona" in body: s["persona"] = str(body["persona"]).strip()[:32]
+            if "mode" in body and body["mode"] in ("chat", "agent"): s["mode"] = body["mode"]
+            if "temperature" in body:
+                if body["temperature"] is None: s.pop("temperature", None)
+                else: s["temperature"] = max(0.0, min(2.0, float(body["temperature"])))
+            if "truncate_to" in body: s["messages"] = s.get("messages", [])[:max(0, int(body["truncate_to"]))]
+            save_session(s)
+            return self._send_json(200, s)
+        return self._send_json(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        auth_ok, _ = self._check_auth()
+        if not auth_ok:
+            return self._send_json(401, {"error": "unauthorized"})
+        if not self._origin_ok():
+            return self._send_json(403, {"error": "forbidden origin"})
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/schedules/"):
+            scid = path.split("/", 3)[3]
+            items = [x for x in load_schedules() if x.get("id") != scid]
+            save_schedules(items)
+            return self._send_json(200, {"deleted": scid})
+
+        if path.startswith("/api/presets/"):
+            pid = urllib.parse.unquote(path.split("/", 3)[3]).strip()
+            cfg = load_config()
+            presets = [x for x in (cfg.get("agent_presets") or []) if x.get("id") != pid]
+            updates = {"agent_presets": presets}
+            if cfg.get("active_preset_id") == pid:
+                updates["active_preset_id"] = ""
+            saved = save_config(updates)
+            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+
+        if path.startswith("/api/providers/"):
+            pid = urllib.parse.unquote(path.split("/", 3)[3]).strip().lower()
+            cfg = load_config()
+            profiles = dict(cfg.get("provider_profiles") or {})
+            pc = dict(cfg.get("provider_models_cache") or {})
+            profiles.pop(pid, None)
+            pc.pop(pid, None)
+            updates = {"provider_profiles": profiles, "provider_models_cache": pc}
+            if (cfg.get("provider") or "") == pid:
+                if profiles:
+                    npid, nprof = next(iter(profiles.items()))
+                    updates.update({
+                        "provider": npid,
+                        "base_url": nprof.get("base_url") or "",
+                        "api_key": nprof.get("api_key") or "",
+                        "model": nprof.get("model") or "",
+                    })
+            saved = save_config(updates)
+            return self._send_json(200, {"ok": True, "config": _config_with_effective_ctx(saved)})
+
+        if path.startswith("/api/approvals/"):
+            apid = path.split("/", 3)[3]
+            items = [x for x in load_approvals() if x.get("id") != apid]
+            save_approvals(items)
+            return self._send_json(200, {"deleted": apid})
+
+        if path.startswith("/api/mcp/"):
+            name = urllib.parse.unquote(path.split("/", 3)[3])
+            cfg = ensure_mcp_config()
+            servers = cfg.setdefault("servers", {})
+            if name in servers:
+                del servers[name]
+                with open(MCP_CONFIG_PATH, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+            return self._send_json(200, MCP_MANAGER.reload())
+
+        if path.startswith("/api/sessions/"):
+            sid = path.split("/", 3)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"error": "bad id"})
+            with JOBS_LOCK:
+                if sid in JOBS:
+                    JOBS[sid]["cancel"].set()
+                    del JOBS[sid]
+            p = session_path(sid)
+            if os.path.exists(p): os.remove(p)
+            return self._send_json(200, {"deleted": sid})
+        return self._send_json(404, {"error": "not found"})
+
+
+def main():
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    url = f"http://{HOST}:{PORT}"
+    print("=" * 60)
+    print("  Madrigal Multimodal Agent & Chat")
+    print(f"  UI:      {url}")
+    print(f"  Storage: {DATA_DIR}")
+    print(f"  Auth:    {'ENABLED (MADRIGAL_AUTH_TOKEN)' if AUTH_TOKEN else 'Local only (127.0.0.1)'}")
+    print("=" * 60)
+    if "--no-browser" not in sys.argv:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    threading.Thread(target=scheduler_loop, daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

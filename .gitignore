@@ -1,0 +1,23 @@
+# Local config & API keys (NEVER commit)
+config.json
+*.bak
+.env
+.env.*
+ngrok_token.txt
+ngrok_domain.txt
+madrigal_token.txt
+
+# Local user data, sessions, uploads, browser cookies
+data/
+sessions/
+*.db
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.log
