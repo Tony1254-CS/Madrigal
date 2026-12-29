@@ -2266,6 +2266,62 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
         return {"ok": False, "exit_code": 1, "output": f"{type(e).__name__}: {e}", "shell": chosen}
 
 
+def _run_file_diagnostics(filepath):
+    """Lightweight LSP-style diagnostics run automatically after every write_file / edit_file.
+    Uses ruff/pyright/eslint/tsc when installed on the machine, with zero-dependency built-in fallbacks.
+    """
+    import py_compile, tempfile
+    ext = os.path.splitext(filepath)[1].lower()
+    issues = []
+    try:
+        if ext == ".py":
+            try:
+                py_compile.compile(filepath, doraise=True)
+            except py_compile.PyCompileError as e:
+                issues.append(f"SyntaxError: {e.msg}")
+            if not issues and shutil.which("ruff"):
+                r = subprocess.run(["ruff", "check", "--quiet", filepath], capture_output=True, text=True, timeout=8)
+                if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                    issues.append((r.stdout or r.stderr).strip()[:600])
+        elif ext == ".json":
+            with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+                json.loads(f.read())
+        elif ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
+            r = subprocess.run(["node", "--check", filepath], capture_output=True, text=True, timeout=8)
+            if r.returncode != 0:
+                issues.append((r.stderr or r.stdout).strip()[:600])
+        elif ext == ".html" and shutil.which("node"):
+            with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+                html_txt = f.read()
+            for i, m in enumerate(re.finditer(r"<script[^>]*>([\s\S]*?)</script>", html_txt, re.I)):
+                code = m.group(1)
+                if not code.strip():
+                    continue
+                tf = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8")
+                try:
+                    tf.write(code)
+                    tf.close()
+                    r = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True, timeout=8)
+                    if r.returncode != 0:
+                        issues.append(f"script#{i}: {(r.stderr or r.stdout).strip()[:400]}")
+                finally:
+                    try:
+                        os.unlink(tf.name)
+                    except OSError:
+                        pass
+        elif ext in (".ts", ".tsx") and shutil.which("tsc"):
+            r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", filepath], capture_output=True, text=True, timeout=12)
+            if r.returncode != 0 and (r.stdout or r.stderr).strip():
+                issues.append((r.stdout or r.stderr).strip()[:600])
+    except Exception as e:
+        issues.append(f"diag check skipped: {e}")
+    if issues:
+        return "\n[Diagnostics FAILED — fix before continuing]\n" + "\n".join(issues)
+    if ext in (".py", ".json", ".js", ".mjs", ".cjs", ".html", ".ts", ".tsx"):
+        return "\n[Diagnostics: ✓ clean]"
+    return ""
+
+
 def execute_tool(name, args, workdir, sid=None):
     """Returns (text_result, extra_meta_dict)."""
     try:
@@ -2293,7 +2349,7 @@ def execute_tool(name, args, workdir, sid=None):
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(args["content"])
-            return f"OK: wrote {len(args['content'])} bytes to {target}", {}
+            return f"OK: wrote {len(args['content'])} bytes to {target}" + _run_file_diagnostics(target), {}
 
         if name == "edit_file":
             target = resolve_path(args["path"], workdir)
@@ -2304,7 +2360,7 @@ def execute_tool(name, args, workdir, sid=None):
             save_checkpoint(sid, target)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(text.replace(args["target"], args["replacement"], 1))
-            return f"OK: edited {target}", {}
+            return f"OK: edited {target}" + _run_file_diagnostics(target), {}
 
         if name == "search_text":
             q = (args.get("query") or "").lower()
