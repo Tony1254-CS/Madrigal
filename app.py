@@ -10,6 +10,7 @@ Qwen4 Local Multimodal Agent & Offline Chatbot (v3).
 """
 
 import base64
+import concurrent.futures
 import datetime
 import fnmatch
 import html as html_mod
@@ -540,7 +541,8 @@ TOOLS = [
     {"type": "function", "function": {"name": "list_files", "description": "List files and directories inside a path.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []}}},
     {"type": "function", "function": {"name": "read_file", "description": "Read a text file with line numbers (optionally start_line/end_line).", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}}},
     {"type": "function", "function": {"name": "write_file", "description": "Create or overwrite a text file.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
-    {"type": "function", "function": {"name": "edit_file", "description": "Replace exact target text with replacement text in an existing file.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["path", "target", "replacement"]}}},
+    {"type": "function", "function": {"name": "edit_file", "description": "Replace target text with replacement text in an existing file. Supports either a single (target, replacement) pair or an `edits` array of multiple non-overlapping {target, replacement} hunks. Uses exact matching first, with a line-whitespace-tolerant fallback if indentation differs.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "replacement": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"target": {"type": "string"}, "replacement": {"type": "string"}}, "required": ["target", "replacement"]}}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "apply_patch", "description": "Apply a unified diff patch (--- a/file / +++ b/file / @@ ... @@) to one or more workspace files. Creates checkpoints automatically for /undo and runs post-edit diagnostics.", "parameters": {"type": "object", "properties": {"patch": {"type": "string", "description": "Unified diff text"}}, "required": ["patch"]}}},
     {"type": "function", "function": {"name": "search_text", "description": "Search recursively for text inside workspace files.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {"name": "find_files", "description": "Recursively find files by name substring or glob pattern.", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}}},
     {"type": "function", "function": {"name": "move_file", "description": "Move or rename a file or directory.", "parameters": {"type": "object", "properties": {"src": {"type": "string"}, "dst": {"type": "string"}}, "required": ["src", "dst"]}}},
@@ -717,6 +719,22 @@ TOOLS = [
 ]
 
 CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp")]
+
+PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "manage_mcp", "delegate_task"}
+PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
+
+MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url"}
+PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url"}
+
+
+def _tools_for_mode(mode):
+    if mode == "plan":
+        base = PLAN_TOOLS
+    elif mode == "agent":
+        base = TOOLS
+    else:
+        base = CHAT_TOOLS
+    return [t for t in base if not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
 
 
 # ---------------- Live Visible Browser Worker (Dedicated Thread) ----------------
@@ -2343,8 +2361,139 @@ def _run_file_diagnostics(filepath):
     return ""
 
 
-def execute_tool(name, args, workdir, sid=None):
+def _apply_single_edit(text, target, replacement):
+    """Exact replace first; fallback to trailing-whitespace-tolerant line match."""
+    if not target:
+        return None, "empty target"
+    if target in text:
+        return text.replace(target, replacement, 1), "exact"
+    t_lines = target.splitlines()
+    s_lines = text.splitlines()
+    n = len(t_lines)
+    if n == 0 or n > len(s_lines):
+        return None, "not found"
+    t_norm = [ln.rstrip() for ln in t_lines]
+    hits = [i for i in range(len(s_lines) - n + 1) if [ln.rstrip() for ln in s_lines[i:i + n]] == t_norm]
+    if len(hits) == 1:
+        i = hits[0]
+        eol = "\r\n" if "\r\n" in text else "\n"
+        new_lines = s_lines[:i] + replacement.splitlines() + s_lines[i + n:]
+        trailing = eol if text.endswith(("\n", "\r\n")) else ""
+        return eol.join(new_lines) + trailing, "whitespace-fuzzy"
+    # Second fallback: fully stripped line match (must be unique!)
+    t_strip = [ln.strip() for ln in t_lines]
+    if any(t_strip):
+        hits2 = [i for i in range(len(s_lines) - n + 1) if [ln.strip() for ln in s_lines[i:i + n]] == t_strip]
+        if len(hits2) == 1:
+            i = hits2[0]
+            eol = "\r\n" if "\r\n" in text else "\n"
+            new_lines = s_lines[:i] + replacement.splitlines() + s_lines[i + n:]
+            trailing = eol if text.endswith(("\n", "\r\n")) else ""
+            return eol.join(new_lines) + trailing, "indent-fuzzy"
+        if len(hits2) > 1:
+            return None, f"ambiguous ({len(hits2)} fuzzy matches)"
+    return None, "not found"
+
+
+def _apply_unified_patch(patch_text, workdir, sid=None):
+    """Apply a standard unified diff across one or more workspace files."""
+    if not (patch_text or "").strip():
+        return "ERROR: empty patch"
+    lines = patch_text.splitlines()
+    i = 0
+    file_results = []
+    diags = []
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("--- "):
+            i += 1
+            if i >= len(lines) or not lines[i].startswith("+++ "):
+                return "ERROR: malformed unified diff (missing +++ header)"
+            new_path = lines[i][4:].strip().split("\t", 1)[0]
+            if new_path.startswith(("a/", "b/")):
+                new_path = new_path[2:]
+            i += 1
+            hunks = []
+            while i < len(lines) and lines[i].startswith("@@"):
+                hdr = lines[i]
+                i += 1
+                hm = re.match(r"@@\s*-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s*@@", hdr)
+                if not hm:
+                    return f"ERROR: malformed hunk header: {hdr}"
+                old_start = int(hm.group(1))
+                old_blk, new_blk = [], []
+                while i < len(lines) and not lines[i].startswith(("@@", "--- ", "diff --git ")):
+                    hl = lines[i]
+                    if hl.startswith("+"):
+                        new_blk.append(hl[1:])
+                    elif hl.startswith("-"):
+                        old_blk.append(hl[1:])
+                    elif hl.startswith(" "):
+                        old_blk.append(hl[1:])
+                        new_blk.append(hl[1:])
+                    elif hl.startswith("\\"):
+                        pass
+                    i += 1
+                hunks.append((old_start, old_blk, new_blk))
+            if not hunks or new_path == "/dev/null":
+                continue
+            target = resolve_path(new_path, workdir)
+            if not os.path.isfile(target):
+                return f"ERROR: patch target not found: {target}"
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                orig = f.read()
+            updated = orig
+            for h_idx, (old_start, old_blk, new_blk) in enumerate(hunks, 1):
+                if not old_blk:
+                    cur_lines = updated.splitlines()
+                    ins = max(0, min(len(cur_lines), old_start))
+                    eol = "\r\n" if "\r\n" in updated else "\n"
+                    updated = eol.join(cur_lines[:ins] + new_blk + cur_lines[ins:]) + (eol if updated.endswith(("\n", "\r\n")) else "")
+                    continue
+                old_txt = "\n".join(old_blk)
+                new_txt = "\n".join(new_blk)
+                res_txt, _mode = _apply_single_edit(updated.replace("\r\n", "\n"), old_txt, new_txt)
+                if res_txt is None:
+                    return f"ERROR: hunk {h_idx} failed to match in {new_path} ({_mode})"
+                updated = res_txt
+            save_checkpoint(sid, target)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(updated)
+            file_results.append(f"{new_path} ({len(hunks)} hunk(s))")
+            d = _run_file_diagnostics(target)
+            if d:
+                diags.append(d)
+        else:
+            i += 1
+    if not file_results:
+        return "ERROR: no valid unified diff hunks found"
+    return "OK: patched " + ", ".join(file_results) + "".join(diags)
+
+
+def _parse_tool_args_safe(raw_args):
+    """Parse tool JSON args with gentle repair for trailing commas or markdown fences."""
+    if isinstance(raw_args, dict):
+        return raw_args, None
+    s = (raw_args or "").strip()
+    if not s:
+        return {}, None
+    try:
+        val = json.loads(s)
+        return (val if isinstance(val, dict) else {}), None
+    except Exception as e1:
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.I | re.S).strip()
+        cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        try:
+            val = json.loads(cleaned)
+            return (val if isinstance(val, dict) else {}), None
+        except Exception:
+            return None, f"ERROR: malformed JSON tool arguments ({e1}): {s[:300]}"
+
+
+def execute_tool(name, args, workdir, sid=None, mode="agent"):
     """Returns (text_result, extra_meta_dict)."""
+    if mode == "plan" and name in MUTATING_TOOLS:
+        return f"ERROR: [Plan Mode — Read-Only] Tool `{name}` is blocked while in Plan mode. Finish your plan and ask the user to switch to Build (Agent) mode before editing files or running commands.", {}
     try:
         if name == "list_files":
             target = resolve_path(args.get("path") or ".", workdir)
@@ -2376,12 +2525,33 @@ def execute_tool(name, args, workdir, sid=None):
             target = resolve_path(args["path"], workdir)
             with open(target, "r", encoding="utf-8", errors="replace") as f:
                 text = f.read()
-            if args["target"] not in text:
-                return f"ERROR: exact target text not found in {target}", {}
+            edits = args.get("edits")
+            if isinstance(edits, list) and edits:
+                updated = text
+                modes = []
+                for idx, ed in enumerate(edits, 1):
+                    t_str = ed.get("target", "")
+                    r_str = ed.get("replacement", "")
+                    res_txt, match_mode = _apply_single_edit(updated, t_str, r_str)
+                    if res_txt is None:
+                        return f"ERROR: edit {idx}/{len(edits)} failed in {target} ({match_mode})", {}
+                    updated = res_txt
+                    modes.append(match_mode)
+                save_checkpoint(sid, target)
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(updated)
+                return f"OK: applied {len(edits)} edit(s) to {target} [{', '.join(modes)}]" + _run_file_diagnostics(target), {}
+            res_txt, match_mode = _apply_single_edit(text, args.get("target", ""), args.get("replacement", ""))
+            if res_txt is None:
+                return f"ERROR: target text not found in {target} ({match_mode})", {}
             save_checkpoint(sid, target)
             with open(target, "w", encoding="utf-8") as f:
-                f.write(text.replace(args["target"], args["replacement"], 1))
-            return f"OK: edited {target}" + _run_file_diagnostics(target), {}
+                f.write(res_txt)
+            note = f" [{match_mode}]" if match_mode != "exact" else ""
+            return f"OK: edited {target}{note}" + _run_file_diagnostics(target), {}
+
+        if name == "apply_patch":
+            return _apply_unified_patch(args.get("patch", ""), workdir, sid=sid), {}
 
         if name == "search_text":
             q = (args.get("query") or "").lower()
@@ -2865,9 +3035,16 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
     mode = session.get("mode", "agent")
     workdir = session.get("workdir", BASE_DIR)
     sys_text = cfg.get("system_prompt", DEFAULT_CONFIG["system_prompt"])
-    if mode == "agent":
+    if mode in ("agent", "plan"):
         lx = detect_linux_env()
-        if os.name == "nt" and lx.get("available"):
+        if mode == "plan":
+            sys_text += (
+                f"\n\nActive local workspace: {workdir}\n"
+                "You are in **PLAN MODE (read-only)**. Inspect the codebase with read/search/find tools, "
+                "update the checklist via `update_plan`, and produce a concrete, minimal, file-by-file implementation plan. "
+                "Do NOT attempt to edit files or run shell commands; ask the user to switch to Build (Agent) mode when ready to execute."
+            )
+        elif os.name == "nt" and lx.get("available"):
             sys_text += (
                 f"\n\nActive local workspace (Windows): {workdir}\n"
                 f"Shell tools (run_command / run_linux_command) run locally inside WSL Linux ({lx.get('default')})."
@@ -2894,7 +3071,7 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
     if session.get("manual_compact") and (session.get("rolling_summary") or "").strip():
         sys_text += "\n\n[Working Memory Snapshot — Compacted Session History]\n" + session["rolling_summary"].strip()
     out = [{"role": "system", "content": sys_text}]
-    allowed = {t["function"]["name"] for t in (TOOLS if mode == "agent" else CHAT_TOOLS)}
+    allowed = {t["function"]["name"] for t in _tools_for_mode(mode)}
     allowed.update(t["function"]["name"] for t in MCP_MANAGER.get_openai_tools())
     if drop_images:
         keep_imgs = set()
@@ -2952,6 +3129,9 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             entry = {"role": "assistant", "content": a_content}
             if tcs:
                 entry["tool_calls"] = tcs
+                # DeepSeek reasoning/thinking models require reasoning_content on assistant turns with tool_calls
+                if m.get("reasoning"):
+                    entry["reasoning_content"] = str(m["reasoning"])
             if entry["content"] or tcs:
                 out.append(entry)
         elif role == "tool" and m.get("name") in allowed:
@@ -3168,24 +3348,45 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
     tc_order, tc_id_to_key = 0, {}
     last_tc_key = None
     t_start = time.time()
-    try:
-        conn, resp = _do_request(payload)
-        if conn is None or resp is None:
-            return "", "", [], None
-        if resp.status == 400:
-            err_body = resp.read().decode("utf-8", errors="replace")
-            if not _is_context_limit_error(err_body) and any(k in err_body.lower() for k in ("chat_template_kwargs", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "reasoning_effort", "reasoning", "unknown", "extra_body")):
+    max_retries = 2
+    for _try in range(max_retries + 1):
+        try:
+            conn, resp = _do_request(payload)
+            if conn is None or resp is None:
+                return "", "", [], None
+            if resp.status == 400:
+                err_body = resp.read().decode("utf-8", errors="replace")
+                if not _is_context_limit_error(err_body) and any(k in err_body.lower() for k in ("chat_template_kwargs", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "reasoning_effort", "reasoning", "unknown", "extra_body")):
+                    _close_conn(conn)
+                    for k in ("top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "chat_template_kwargs", "reasoning_effort", "reasoning"):
+                        payload.pop(k, None)
+                    conn, resp = _do_request(payload)
+                    if conn is None or resp is None:
+                        return "", "", [], None
+                else:
+                    raise LLMHTTPError(resp.status, err_body)
+            if resp.status in (429, 502, 503, 504) and _try < max_retries and not cancel_event.is_set():
+                err_body = resp.read().decode("utf-8", errors="replace")
                 _close_conn(conn)
-                for k in ("top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "stop", "chat_template_kwargs", "reasoning_effort", "reasoning"):
-                    payload.pop(k, None)
-                conn, resp = _do_request(payload)
-                if conn is None or resp is None:
-                    return "", "", [], None
-            else:
+                conn = None
+                wait_s = min(8.0, 1.5 * (2 ** _try))
+                time.sleep(wait_s)
+                continue
+            if resp.status >= 400:
+                err_body = resp.read().decode("utf-8", errors="replace")
                 raise LLMHTTPError(resp.status, err_body)
-        if resp.status >= 400:
-            err_body = resp.read().decode("utf-8", errors="replace")
-            raise LLMHTTPError(resp.status, err_body)
+            break
+        except (OSError, http.client.HTTPException):
+            _close_conn(conn)
+            conn = None
+            if _try < max_retries and not cancel_event.is_set():
+                time.sleep(1.5 * (2 ** _try))
+                continue
+            if not cancel_event.is_set():
+                raise
+            return "", "", [], None
+
+    try:
 
         if conn.sock is not None:
             try:
@@ -3474,10 +3675,12 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
     elif mode == "agent":
         cfg["temperature"] = max(float(cfg.get("temperature", 0.6)), 0.35)
     cancel = threading.Event()
-    base_tools = [t for t in (TOOLS if mode == "agent" else CHAT_TOOLS) if not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+    base_tools = _tools_for_mode(mode)
     active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
     if mode == "chat":
         max_steps = 4
+    elif mode == "plan":
+        max_steps = max(4, min(30, int(cfg.get("plan_max_steps", 20) or 20)))
     else:
         raw_steps = int(cfg.get("max_steps", 100) or 100)
         max_steps = 120 if goal_mode else max(1, min(200, raw_steps))
@@ -3621,7 +3824,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                             save_session(session)
                     try:
                         # Refresh dynamic MCP tools every step so manage_mcp(enable/disable) takes effect immediately!
-                        base_tools = [t for t in (TOOLS if mode == "agent" else CHAT_TOOLS) if not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+                        base_tools = _tools_for_mode(mode)
                         active_tools = list(base_tools) + MCP_MANAGER.get_openai_tools()
                         content, reasoning, tool_calls, tps = stream_llm_turn(cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn)
                         last_ctx_err = None
@@ -3677,33 +3880,74 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
             else:
                 zero_think_streak = 0
 
-            for tc_idx, tc in enumerate(tool_calls):
+            # Pre-parse args and run independent read-only tool calls in parallel when 2+ are requested
+            parsed_calls = []
+            for tc in tool_calls:
+                fn = tc["function"]["name"]
+                fn_args, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
+                parsed_calls.append((tc, fn, fn_args, parse_err))
+
+            prefetched = {}
+            par_indices = [
+                idx for idx, (_tc, fn, fn_args, parse_err) in enumerate(parsed_calls)
+                if not parse_err and fn in PARALLEL_SAFE_TOOLS and not (
+                    fn == "read_file" and fn_args.get("path") and (
+                        resolve_path(fn_args["path"], workdir),
+                        int(fn_args.get("start_line") or 1),
+                        int(fn_args.get("end_line") or 0),
+                    ) in read_cache
+                )
+            ]
+            if len(par_indices) >= 2 and not cancel.is_set():
+                with JOBS_LOCK:
+                    JOBS[sid]["detail"] = f"Running {len(par_indices)} read-only tools in parallel..."
+                    JOBS[sid]["tool_started_at"] = time.time()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(par_indices))) as pool:
+                    fut_map = {
+                        pool.submit(execute_tool, parsed_calls[idx][1], parsed_calls[idx][2], workdir, sid, mode): idx
+                        for idx in par_indices
+                    }
+                    for fut in concurrent.futures.as_completed(fut_map):
+                        idx = fut_map[fut]
+                        try:
+                            prefetched[idx] = fut.result()
+                        except Exception as exc:
+                            prefetched[idx] = (f"ERROR: {type(exc).__name__}: {exc}", {})
+
+            for tc_idx, (tc, fn, fn_args, parse_err) in enumerate(parsed_calls):
                 if cancel.is_set():
                     break
-                fn = tc["function"]["name"]
-                try:
-                    fn_args = json.loads(tc["function"].get("arguments") or "{}")
-                except Exception:
-                    fn_args = {}
+                if parse_err:
+                    t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": {}, "content": parse_err, "ts": datetime.datetime.now().isoformat()}
+                    session["messages"].append(t_msg)
+                    save_session(session)
+                    continue
                 with JOBS_LOCK:
                     JOBS[sid]["detail"] = f"Running {fn}..."
                     JOBS[sid]["tool_started_at"] = time.time()
                 if fn == "update_plan" and isinstance(fn_args.get("steps"), list):
                     session["plan"] = fn_args["steps"]
                     save_session(session)
-                if fn in ("write_file", "edit_file", "delete_file", "move_file"):
-                    for pk in ("path", "src", "dst"):
-                        if fn_args.get(pk):
-                            rp = resolve_path(fn_args[pk], workdir)
-                            for ck in [k for k in read_cache if k[0] == rp]:
-                                read_cache.pop(ck, None)
+                if fn in ("write_file", "edit_file", "apply_patch", "delete_file", "move_file"):
+                    if fn == "apply_patch":
+                        read_cache.clear()
+                    else:
+                        for pk in ("path", "src", "dst"):
+                            if fn_args.get(pk):
+                                rp = resolve_path(fn_args[pk], workdir)
+                                for ck in [k for k in read_cache if k[0] == rp]:
+                                    read_cache.pop(ck, None)
                 fail_sig = (fn, json.dumps(fn_args, sort_keys=True))
                 cmd_norm = re.sub(r"\s+", " ", str(fn_args.get("command") or "")).strip()
                 action_key = (fn, str(fn_args.get("action") or fn_args.get("url") or fn_args.get("path") or cmd_norm), str(fn_args.get("element_id") or fn_args.get("selector") or ""))
                 read_key = None
                 if fn == "read_file" and fn_args.get("path"):
                     read_key = (resolve_path(fn_args["path"], workdir), int(fn_args.get("start_line") or 1), int(fn_args.get("end_line") or 0))
-                if fail_sig == last_fail_sig and repeat_fail_count >= 3:
+                if tc_idx in prefetched:
+                    result, meta = prefetched[tc_idx]
+                    if read_key and not _is_tool_failure(result):
+                        read_cache[read_key] = step
+                elif fail_sig == last_fail_sig and repeat_fail_count >= 3:
                     result = (
                         f"ERROR: [Loop Breaker — Hard Block] Refused to execute identical failing call `{fn}` "
                         f"({repeat_fail_count + 1}x in a row). You MUST change arguments, use a different tool, or report the blocker."
@@ -3727,7 +3971,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         result = "Sub-agent cancelled."
                     meta = {}
                 else:
-                    result, meta = execute_tool(fn, fn_args, workdir, sid=sid)
+                    result, meta = execute_tool(fn, fn_args, workdir, sid=sid, mode=mode)
                     if read_key and not _is_tool_failure(result):
                         read_cache[read_key] = step
                 with JOBS_LOCK:
@@ -4269,7 +4513,17 @@ class Handler(BaseHTTPRequestHandler):
             wd = (qs.get("dir") or [load_config().get("default_workdir") or BASE_DIR])[0]
             st = subprocess.run(["git", "status", "-sb"], cwd=wd, capture_output=True, text=True, timeout=10)
             df = subprocess.run(["git", "diff", "--stat"], cwd=wd, capture_output=True, text=True, timeout=10)
-            return self._send_json(200, {"ok": st.returncode == 0, "status": (st.stdout + st.stderr).strip(), "diff": (df.stdout + df.stderr).strip()[:8000]})
+            fdf = subprocess.run(["git", "diff"], cwd=wd, capture_output=True, text=True, timeout=10)
+            sdf = subprocess.run(["git", "diff", "--cached"], cwd=wd, capture_output=True, text=True, timeout=10)
+            br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wd, capture_output=True, text=True, timeout=10)
+            return self._send_json(200, {
+                "ok": st.returncode == 0,
+                "branch": (br.stdout or "").strip() if br.returncode == 0 else "",
+                "status": (st.stdout + st.stderr).strip(),
+                "diff": (df.stdout + df.stderr).strip()[:8000],
+                "full_diff": (fdf.stdout + fdf.stderr).strip()[:40000],
+                "staged_diff": (sdf.stdout + sdf.stderr).strip()[:20000],
+            })
 
         if path == "/api/sessions":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -4781,6 +5035,34 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(500, {"error": f"{type(e).__name__}: {e}"})
 
+        if path == "/api/git/commit":
+            body = self._read_json()
+            wd = body.get("dir") or load_config().get("default_workdir") or BASE_DIR
+            msg = (body.get("message") or "").strip()
+            files = body.get("files") or []
+            if not msg:
+                return self._send_json(400, {"error": "commit message required"})
+            if not os.path.isdir(wd):
+                return self._send_json(400, {"error": "invalid directory"})
+            add_cmd = ["git", "add", "--"] + [str(f) for f in files] if files else ["git", "add", "-A"]
+            ar = subprocess.run(add_cmd, cwd=wd, capture_output=True, text=True, timeout=15)
+            if ar.returncode != 0:
+                return self._send_json(400, {"ok": False, "error": (ar.stdout + ar.stderr).strip()})
+            cr = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=15)
+            return self._send_json(200 if cr.returncode == 0 else 400, {"ok": cr.returncode == 0, "output": (cr.stdout + cr.stderr).strip()})
+
+        if path == "/api/git/revert":
+            body = self._read_json()
+            wd = body.get("dir") or load_config().get("default_workdir") or BASE_DIR
+            rel = (body.get("path") or "").strip()
+            if not rel:
+                return self._send_json(400, {"error": "file path required"})
+            fp = resolve_path(rel, wd)
+            if os.path.commonpath([os.path.abspath(wd), os.path.abspath(fp)]) != os.path.abspath(wd):
+                return self._send_json(403, {"error": "path outside workspace"})
+            rr = subprocess.run(["git", "checkout", "--", rel], cwd=wd, capture_output=True, text=True, timeout=10)
+            return self._send_json(200 if rr.returncode == 0 else 400, {"ok": rr.returncode == 0, "output": (rr.stdout + rr.stderr).strip()})
+
         if path == "/api/chat":
             body = self._read_json()
             cfg = load_config()
@@ -4957,6 +5239,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if any(a in sys.argv[1:] for a in ("--cli", "-p", "--prompt")):
+        import madrigal_cli
+        rest = [a for a in sys.argv[1:] if a != "--cli"]
+        return madrigal_cli.main(rest)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     url = f"http://{HOST}:{PORT}"
     print("=" * 60)

@@ -901,61 +901,324 @@
     padding: 10px 15px !important;
     box-shadow: 0 1px 2px rgba(0,0,0,0.03);
   }
-  /* Elevated floating Composer — zero box-in-box clutter */
+  /* Elevated floating Composer Pill — clean, minimal, modern */
   .composer-outer {
-    padding: 8px 20px 18px;
-    background: linear-gradient(to top, var(--bg) 72%, transparent);
+    padding: 8px 20px 14px;
+    background: linear-gradient(to top, var(--bg) 78%, transparent);
   }
   .composer-card {
-    max-width: 740px;
+    max-width: 780px;
     margin: 0 auto;
-    background: var(--surface);
-    border: 1px solid var(--border-2);
-    border-radius: 18px;
-    padding: 12px 12px 9px 14px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.04), 0 14px 36px rgba(0,0,0,0.07);
-    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    background: color-mix(in srgb, var(--surface) 94%, var(--surface-2));
+    border: 1px solid color-mix(in srgb, var(--border-2) 78%, transparent);
+    border-radius: 22px;
+    padding: 14px 14px 10px 16px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.06), 0 18px 44px rgba(0,0,0,0.12);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
   }
   html[data-theme="dark"] .composer-card,
   html[data-theme="midnight"] .composer-card,
   html[data-theme="glass-dark"] .composer-card {
-    box-shadow: 0 2px 8px rgba(0,0,0,0.3), 0 18px 44px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06);
+    background: #232528;
+    border-color: rgba(255,255,255,0.085);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.34), 0 20px 50px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.05);
   }
   .composer-card:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-2));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), 0 14px 36px rgba(0,0,0,0.08);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border-2));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent), 0 18px 46px rgba(0,0,0,0.18);
   }
-  #modelSwitchBtn, #effortBtn, #convertModeBtn {
+  html[data-theme="dark"] .composer-card:focus-within,
+  html[data-theme="midnight"] .composer-card:focus-within,
+  html[data-theme="glass-dark"] .composer-card:focus-within {
+    border-color: rgba(147, 197, 253, 0.28);
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.12), 0 20px 52px rgba(0,0,0,0.52);
+  }
+  #plusBtn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50% !important;
+    background: rgba(255,255,255,0.075);
+    color: var(--text);
+    transition: background 0.14s ease, transform 0.12s ease;
+  }
+  html[data-theme="light"] #plusBtn {
+    background: rgba(0,0,0,0.06);
+  }
+  #plusBtn:hover {
+    background: rgba(255,255,255,0.14);
+    transform: scale(1.04);
+  }
+  html[data-theme="light"] #plusBtn:hover {
+    background: rgba(0,0,0,0.1);
+  }
+  #micBtn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50% !important;
+    color: var(--dim);
+  }
+  #micBtn:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  #compPermBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 5px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  #compPermBtn:hover {
+    background: rgba(255,255,255,0.06);
+    color: var(--text);
+  }
+  html[data-theme="light"] #compPermBtn:hover {
+    background: rgba(0,0,0,0.05);
+  }
+  #modelSwitchBtn, #effortBtn {
     border: none !important;
     background: transparent !important;
-    padding: 4px 8px !important;
+    padding: 5px 8px !important;
     border-radius: 8px !important;
-    font-size: 11.5px !important;
-    font-weight: 500;
+    font-size: 12.5px !important;
+    font-weight: 450;
     color: var(--muted);
     transition: background 0.12s ease, color 0.12s ease;
   }
-  #modelSwitchBtn:hover, #effortBtn:hover, #convertModeBtn:hover {
-    background: var(--surface-2) !important;
+  #modelSwitchBtn:hover, #effortBtn:hover {
+    background: rgba(255,255,255,0.06) !important;
     color: var(--text);
   }
-  #personaTag {
-    font-size: 11px;
+  html[data-theme="light"] #modelSwitchBtn:hover,
+  html[data-theme="light"] #effortBtn:hover {
+    background: rgba(0,0,0,0.05) !important;
+  }
+  #effortBtn {
+    font-size: 11.5px !important;
     color: var(--dim);
-    padding: 3px 6px;
-    border-radius: 6px;
+    padding: 4px 6px !important;
+  }
+  #personaTag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #7da6e8;
+    padding: 5px 8px;
+    border-radius: 8px;
     cursor: pointer;
+    border: none;
+    background: transparent;
+    transition: background 0.12s ease, color 0.12s ease;
   }
-  #personaTag:hover { background: var(--surface-2); color: var(--text); }
+  html[data-theme="light"] #personaTag {
+    color: #2563eb;
+  }
+  #personaTag:hover {
+    background: rgba(96, 165, 250, 0.1);
+    color: #93c5fd;
+  }
+  html[data-theme="light"] #personaTag:hover {
+    background: rgba(37, 99, 235, 0.08);
+    color: #1d4ed8;
+  }
   .send-btn {
-    background: var(--text);
-    color: var(--bg);
-    border-radius: 10px;
-    width: 30px;
-    height: 30px;
-    transition: transform 0.1s ease, opacity 0.12s ease;
+    background: #5b7297;
+    color: #eef3fa;
+    border-radius: 50%;
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease, transform 0.12s ease, opacity 0.12s ease;
   }
-  .send-btn:hover { opacity: 0.88; transform: translateY(-0.5px); }
+  html[data-theme="light"] .send-btn {
+    background: #18181b;
+    color: #ffffff;
+  }
+  .send-btn:hover {
+    background: #6c86b2;
+    opacity: 1;
+    transform: translateY(-0.5px);
+  }
+  html[data-theme="light"] .send-btn:hover {
+    background: #27272a;
+  }
+  .send-btn.stop {
+    background: #dc2626 !important;
+    color: #ffffff !important;
+  }
+  /* Sleek floating telemetry bar under composer pill */
+  .comp-telemetry {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    max-width: 780px;
+    margin: 8px auto 0;
+    padding: 0 10px;
+    font-size: 11.5px;
+    color: var(--dim);
+    user-select: none;
+  }
+  .tel-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    color: var(--dim);
+  }
+  .tel-item .ic {
+    width: 12.5px;
+    height: 12.5px;
+    opacity: 0.78;
+  }
+  .tel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    font-size: 11.5px;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .tel-btn:hover, .tel-btn.open {
+    background: rgba(255,255,255,0.065);
+    color: var(--text);
+  }
+  html[data-theme="light"] .tel-btn:hover,
+  html[data-theme="light"] .tel-btn.open {
+    background: rgba(0,0,0,0.055);
+  }
+  .tel-pop {
+    display: none;
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 290px;
+    background: #23252b;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 14px;
+    padding: 12px 14px;
+    box-shadow: 0 18px 46px rgba(0,0,0,0.55);
+    z-index: 80;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--text);
+    text-align: left;
+    user-select: text;
+  }
+  html[data-theme="light"] .tel-pop {
+    background: #ffffff;
+    border-color: rgba(0,0,0,0.1);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.14);
+  }
+  .tel-pop.open { display: flex; }
+  .tel-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  html[data-theme="light"] .tel-pop-head {
+    border-bottom-color: rgba(0,0,0,0.08);
+  }
+  .tel-pop-head .hd-l {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tel-pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+    gap: 10px;
+  }
+  .tel-pop-row b {
+    font-weight: 500;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .tel-pop-act {
+    margin-top: 4px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.1);
+    background: rgba(255,255,255,0.04);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.12s ease;
+  }
+  .tel-pop-act:hover { background: rgba(255,255,255,0.09); }
+  html[data-theme="light"] .tel-pop-act {
+    border-color: rgba(0,0,0,0.12);
+    background: rgba(0,0,0,0.03);
+  }
+  html[data-theme="light"] .tel-pop-act:hover { background: rgba(0,0,0,0.07); }
+  #compFolderBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  #compFolderBtn:hover {
+    background: rgba(255,255,255,0.06);
+    color: var(--text);
+  }
+  html[data-theme="light"] #compFolderBtn:hover {
+    background: rgba(0,0,0,0.05);
+  }
+  .ctx-meter {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--dim);
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+  .ctx-meter.warn { color: #f59e0b; }
+  .ctx-ring {
+    width: 13px;
+    height: 13px;
+    transform: rotate(-90deg);
+  }
   /* Sidebar chat rows polish */
   .chat-item { border-radius: 8px; padding: 7px 10px; }
   .chat-item.active {
@@ -1274,70 +1537,97 @@
       </div>
       <div class="composer-card">
         <div class="att-strip" id="attStrip"></div>
-        <textarea id="input" rows="1" placeholder="Ask anything, / for commands"></textarea>
+        <textarea id="input" rows="1" placeholder="Message or run a task, / commands, @ files or sessions"></textarea>
         <input type="file" id="fileInput" multiple hidden accept="image/*,.pdf,audio/*,.txt,.md,.py,.js,.ts,.c,.cpp,.h,.json,.yml,.yaml,.sh,.ps1,.html,.css,.log,.csv" />
-        <div class="comp-bar">
-          <div class="comp-left">
-            <button class="round-btn" id="plusBtn" title="Attach">
-              <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <div class="comp-bar" style="position:relative;margin-top:6px;">
+          <div class="comp-left" style="gap:6px;">
+            <button class="round-btn" id="plusBtn" title="Attach file, folder, or voice">
+              <svg class="ic" viewBox="0 0 24 24" style="width:16px;height:16px;stroke-width:2;"><path d="M12 5v14M5 12h14"/></svg>
             </button>
             <button class="round-btn" id="micBtn" title="Voice">
-              <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+              <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
             </button>
-            <span class="model-tag" id="personaTag" title="Click to switch persona (default / ctf / coder / critic)">default</span>
-            <button class="btn btn-ghost" id="modelSwitchBtn" title="Switch model or provider (/model)" style="padding:2px 8px;font-size:11px;border-radius:6px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--border,rgba(255,255,255,0.12));">model ▾</button>
             <span style="position:relative;display:inline-flex;align-items:center;">
-              <button type="button" class="btn btn-ghost" id="effortBtn" title="Reasoning effort" style="padding:2px 7px;font-size:11px;border-radius:6px;white-space:nowrap;">⚡ med ▾</button>
-              <div id="effortPopover" style="display:none;position:absolute;bottom:28px;left:0;min-width:130px;background:var(--surface);border:1px solid var(--border-2);border-radius:10px;padding:4px;box-shadow:0 12px 32px rgba(0,0,0,0.45);z-index:60;flex-direction:column;gap:1px;">
-                <button type="button" class="menu-item" data-eff="low" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>Low</span><small data-eff-chk="low"></small></button>
-                <button type="button" class="menu-item" data-eff="medium" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>Medium</span><small data-eff-chk="medium"></small></button>
-                <button type="button" class="menu-item" data-eff="high" style="padding:6px 9px;border-radius:6px;font-size:12px;"><span>High</span><small data-eff-chk="high"></small></button>
+              <button type="button" id="compPermBtn" title="Local Permissions">
+                <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/><path d="M12 8v4M12 15.5h.01" style="opacity:0.75;"/></svg>
+                <span id="compPermLabel">Auto</span>
+                <svg class="ic" viewBox="0 0 24 24" style="width:11px;height:11px;opacity:0.6;"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div id="permPopover" style="display:none;position:absolute;bottom:36px;left:0;width:300px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,0.48);z-index:60;flex-direction:column;gap:2px;">
+                <div style="font-size:10.5px;font-weight:600;color:var(--dim);padding:5px 10px 4px;letter-spacing:0.02em;">Local Permissions</div>
+                <button type="button" class="menu-item" data-perm="always_ask" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
+                  <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
+                  <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Request Review</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Ask before running commands or sensitive ops.</small></span>
+                  <span data-perm-chk="always_ask" style="font-size:12px;color:var(--text);"></span>
+                </button>
+                <button type="button" class="menu-item" data-perm="auto_safe" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
+                  <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/></svg>
+                  <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Auto</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Run safe commands; ask before risky ones.</small></span>
+                  <span data-perm-chk="auto_safe" style="font-size:12px;color:var(--text);"></span>
+                </button>
+                <button type="button" class="menu-item" data-perm="turbo" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
+                  <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/><path d="M12 8v4M12 16h.01"/></svg>
+                  <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Turbo</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Run all commands without restrictions.</small></span>
+                  <span data-perm-chk="turbo" style="font-size:12px;color:var(--text);"></span>
+                </button>
               </div>
             </span>
-            <button class="btn btn-ghost" id="convertModeBtn" style="display:none !important;"></button>
-            <span class="ctx-meter" id="ctxMeter" title="Approximate context usage (64k window)"></span>
           </div>
-          <div class="comp-right">
-            <span class="status-txt" id="statusLine"></span>
-            <button class="send-btn stop" id="stopBtn" title="Stop current run" style="display:none;margin-right:4px;">
+          <div class="comp-right" style="gap:4px;">
+            <button class="btn btn-ghost" id="modelSwitchBtn" title="Switch model or provider (/model)" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">model</button>
+            <span style="position:relative;display:inline-flex;align-items:center;">
+              <span class="model-tag" id="personaTag" title="Choose persona / mode">Default ▾</span>
+              <div id="personaPopover" style="display:none;position:absolute;bottom:34px;right:0;width:240px;background:#23252b;border:1px solid rgba(255,255,255,0.09);border-radius:12px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.52);z-index:80;flex-direction:column;gap:2px;">
+                <div style="font-size:10.5px;font-weight:600;color:var(--dim);padding:5px 10px 3px;letter-spacing:0.02em;">Agent Mode</div>
+                <button type="button" class="menu-item" data-pers="default" style="padding:7px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
+                  <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">Default</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Balanced coding &amp; assistant</small></span>
+                  <span data-pers-chk="default" style="font-size:12px;color:#7da6e8;"></span>
+                </button>
+                <button type="button" class="menu-item" data-pers="coder" style="padding:7px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
+                  <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">Coder</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Principal full-stack &amp; UI engineer</small></span>
+                  <span data-pers-chk="coder" style="font-size:12px;color:#7da6e8;"></span>
+                </button>
+                <button type="button" class="menu-item" data-pers="critic" style="padding:7px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
+                  <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">Critic</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Staff code &amp; architecture reviewer</small></span>
+                  <span data-pers-chk="critic" style="font-size:12px;color:#7da6e8;"></span>
+                </button>
+                <button type="button" class="menu-item" data-pers="ctf" style="padding:7px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
+                  <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">CTF / Security</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Security &amp; puzzle analysis</small></span>
+                  <span data-pers-chk="ctf" style="font-size:12px;color:#7da6e8;"></span>
+                </button>
+              </div>
+            </span>
+            <button class="send-btn stop" id="stopBtn" title="Stop current run" style="display:none;margin-right:2px;">
               <svg class="ic" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>
             </button>
             <button class="send-btn" id="sendBtn" title="Send (can also steer while running)">
-              <svg class="ic" style="stroke-width:2.2;" viewBox="0 0 24 24"><path d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+              <svg class="ic" style="stroke-width:2.3;width:16px;height:16px;" viewBox="0 0 24 24"><path d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
             </button>
           </div>
         </div>
-        <div id="compWorkdirBar" style="position:relative;display:flex;align-items:center;justify-content:space-between;max-width:740px;margin:6px auto 0;padding:0 6px;font-size:11.5px;color:var(--dim);">
-          <button type="button" id="compFolderBtn" class="clean-act" style="display:inline-flex;align-items:center;gap:5px;padding:3px 7px;color:var(--muted);" title="Select project folder">
-            <svg class="ic" viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+      </div>
+      <div id="compWorkdirBar" class="comp-telemetry">
+        <span id="compFolderWrap" style="position:relative;display:inline-flex;align-items:center;">
+          <button type="button" id="compFolderBtn" title="Select project folder">
+            <svg class="ic" viewBox="0 0 24 24" style="width:12.5px;height:12.5px;"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
             <span id="compFolderLabel">ui_app_backup</span>
-            <span style="font-size:9.5px;opacity:0.65;">▾</span>
+            <span style="font-size:9px;opacity:0.6;">▾</span>
           </button>
-          <button type="button" id="compPermBtn" class="clean-act" style="display:inline-flex;align-items:center;gap:5px;padding:3px 7px;color:var(--muted);" title="Local Permissions">
-            <svg class="ic" viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/></svg>
-            <span id="compPermLabel">Auto</span>
-            <span style="font-size:9.5px;opacity:0.65;">▾</span>
+          <div id="folderPopover" style="display:none;position:absolute;bottom:26px;left:0;min-width:260px;max-width:340px;background:var(--surface);border:1px solid var(--border-2);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,0.42);z-index:60;flex-direction:column;gap:2px;"></div>
+        </span>
+        <span id="telSpeedWrap" style="position:relative;display:inline-flex;align-items:center;">
+          <button type="button" class="tel-btn" id="telSpeedBtn" title="Click for session statistics">
+            <svg class="ic" viewBox="0 0 24 24" style="width:12.5px;height:12.5px;"><path d="M12 14l4-4M3.34 19a10 10 0 1117.32 0"/></svg>
+            <span id="statusLine">0 turns 0 steps</span>
           </button>
-          <div id="folderPopover" style="display:none;position:absolute;bottom:28px;left:4px;min-width:260px;max-width:340px;background:var(--surface);border:1px solid var(--border-2);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,0.42);z-index:50;flex-direction:column;gap:2px;"></div>
-          <div id="permPopover" style="display:none;position:absolute;bottom:28px;right:4px;width:300px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,0.48);z-index:50;flex-direction:column;gap:2px;">
-            <div style="font-size:10.5px;font-weight:600;color:var(--dim);padding:5px 10px 4px;letter-spacing:0.02em;">Local Permissions</div>
-            <button type="button" class="menu-item" data-perm="always_ask" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
-              <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
-              <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Request Review</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Ask before running commands or sensitive ops.</small></span>
-              <span data-perm-chk="always_ask" style="font-size:12px;color:var(--text);"></span>
-            </button>
-            <button type="button" class="menu-item" data-perm="auto_safe" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
-              <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/></svg>
-              <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Auto</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Run safe commands; ask before risky ones.</small></span>
-              <span data-perm-chk="auto_safe" style="font-size:12px;color:var(--text);"></span>
-            </button>
-            <button type="button" class="menu-item" data-perm="turbo" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
-              <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/><path d="M12 8v4M12 16h.01"/></svg>
-              <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Turbo</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Run all commands without restrictions.</small></span>
-              <span data-perm-chk="turbo" style="font-size:12px;color:var(--text);"></span>
-            </button>
-          </div>
-        </div>
+          <div id="statsPopover" class="tel-pop"></div>
+        </span>
+        <span id="ctxMeterWrap" style="position:relative;display:inline-flex;align-items:center;">
+          <button type="button" class="tel-btn" id="ctxMeterBtn" title="Click for context window breakdown">
+            <span class="ctx-meter" id="ctxMeter"></span>
+          </button>
+          <div id="ctxPopover" class="tel-pop"></div>
+        </span>
       </div>
     </div>
   </main>
@@ -2147,14 +2437,15 @@
   let persona = localStorage.getItem("qwen4_persona") || "default";
   let swarmActive = localStorage.getItem("qwen4_swarm") === "1";
   let cachedFiles = [];
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
   function syncPersonaTag() {
-    $("personaTag").textContent = (swarmActive ? "Swarm · " : "") + (persona === "default" ? "default" : persona.toUpperCase());
+    const label = (swarmActive ? "Swarm · " : "") + (persona === "default" ? "Default" : persona.charAt(0).toUpperCase() + persona.slice(1));
+    $("personaTag").innerHTML = `<svg class="ic" viewBox="0 0 24 24" style="width:13px;height:13px;"><rect x="5" y="7" width="14" height="11" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M2 12h3M19 12h3"/></svg><span>${esc(label)}</span><svg class="ic" viewBox="0 0 24 24" style="width:11px;height:11px;opacity:0.65;"><path d="M6 9l6 6 6-6"/></svg>`;
     document.documentElement.setAttribute("data-persona", persona || "default");
   }
   function syncSwarmBtn() { $("swarmToggle").classList.toggle("active", swarmActive); syncPersonaTag(); }
   syncSwarmBtn();
-
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 
   function codeBlockHtml(lang, code) {
     const l = String(lang || "code").toLowerCase();
@@ -2276,18 +2567,122 @@
     return `${Math.round(v / 1024)}k`;
   }
 
+  let _lastCtxKey = "";
+  let _lastTelStats = { turns: 0, steps: 0, replies: 0, avgTps: 0, lastTps: 0, tok: 0, ctxLim: 65536, pct: 0, reasonChars: 0 };
+
+  function _renderStatsPopover() {
+    const pop = $("statsPopover");
+    if (!pop) return;
+    const s = _lastTelStats;
+    const fmtTok = (n) => n >= 1e6 ? `${(n/1e6).toFixed(2)}M` : (n >= 1000 ? `${(n/1000).toFixed(1)}k` : `${n}`);
+    pop.innerHTML =
+      `<div class="tel-pop-head"><span class="hd-l"><svg class="ic" viewBox="0 0 24 24" style="width:13.5px;height:13.5px;"><path d="M12 14l4-4M3.34 19a10 10 0 1117.32 0"/></svg>Session statistics</span><span>${s.turns} turn${s.turns === 1 ? "" : "s"} ${s.steps} step${s.steps === 1 ? "" : "s"}</span></div>` +
+      `<div class="tel-pop-row"><span>Assistant replies</span><b>${s.replies}</b></div>` +
+      `<div class="tel-pop-row"><span>Tool calls</span><b>${s.steps}</b></div>` +
+      `<div class="tel-pop-row"><span>Avg tokens/sec (TPS)</span><b>${s.avgTps ? s.avgTps + " tok/s" : "—"}</b></div>` +
+      `<div class="tel-pop-row"><span>Last tokens/sec</span><b>${s.lastTps ? s.lastTps + " tok/s" : "—"}</b></div>` +
+      `<div class="tel-pop-row"><span>Est. session tokens</span><b>${fmtTok(s.tok)} tok</b></div>`;
+  }
+
+  function _renderCtxPopover() {
+    const pop = $("ctxPopover");
+    if (!pop) return;
+    const s = _lastTelStats;
+    const fmtTok = (n) => n >= 1e6 ? `${(n/1e6).toFixed(2)}M` : (n >= 1000 ? `${(n/1000).toFixed(1)}k` : `${n}`);
+    const rem = Math.max(0, s.ctxLim - s.tok);
+    const r = 5.5, c = 2 * Math.PI * r, off = c * (1 - s.pct / 100);
+    const ring = `<svg class="ctx-ring" viewBox="0 0 14 14"><circle cx="7" cy="7" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="2"/><circle cx="7" cy="7" r="${r}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" stroke-linecap="round"/></svg>`;
+    pop.innerHTML =
+      `<div class="tel-pop-head"><span class="hd-l">${ring}Context window</span><span>${s.pct}%</span></div>` +
+      `<div class="tel-pop-row"><span>Used tokens</span><b>${fmtTok(s.tok)}</b></div>` +
+      `<div class="tel-pop-row"><span>Window limit</span><b>${fmtCtx(s.ctxLim)}</b></div>` +
+      `<div class="tel-pop-row"><span>Remaining</span><b>${fmtTok(rem)}</b></div>` +
+      `<div class="tel-pop-row"><span>Reasoning text</span><b>${fmtTok(Math.round(s.reasonChars / 4))} tok</b></div>` +
+      `<button type="button" class="tel-pop-act" id="telCompactBtn">Compact session (/compact)</button>`;
+    const cb = $("telCompactBtn");
+    if (cb) cb.onclick = (e) => {
+      e.stopPropagation();
+      closeTelPopovers();
+      $("input").value = "/compact";
+      send();
+    };
+  }
+
+  function closeTelPopovers() {
+    if ($("statsPopover")) $("statsPopover").classList.remove("open");
+    if ($("ctxPopover")) $("ctxPopover").classList.remove("open");
+    if ($("telSpeedBtn")) $("telSpeedBtn").classList.remove("open");
+    if ($("ctxMeterBtn")) $("ctxMeterBtn").classList.remove("open");
+  }
+
   function updateCtxMeter() {
     const el = $("ctxMeter");
+    const statusEl = $("statusLine");
     if (!el) return;
-    if (!activeSession || !activeSession.messages?.length) { el.textContent = ""; el.classList.remove("warn"); return; }
+    const msgs = (activeSession && activeSession.messages) ? activeSession.messages : [];
+    const lastM = msgs.length ? (msgs[msgs.length - 1] || {}) : {};
     const ctxLim = Number(cfg.effective_context_limit || cfg.context_limit || 65536);
-    const limLbl = fmtCtx(ctxLim);
-    const chars = activeSession.messages.reduce((sum, m) => sum + String(m.content || "").length + String(m.reasoning || "").length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
+    const isRun = Boolean(jobsMap[activeId]?.status === "running");
+    const key = `${activeId || "none"}|${msgs.length}|${(lastM.content || "").length}|${(lastM.reasoning || "").length}|${lastM.tps || 0}|${ctxLim}|${isRun ? 1 : 0}`;
+    if (key === _lastCtxKey) return;
+    _lastCtxKey = key;
+
+    let turns = 0, steps = 0, replies = 0, chars = 0, reasonChars = 0, tpsSum = 0, tpsCnt = 0, lastTps = 0;
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role === "user") turns++;
+      else if (m.role === "tool") steps++;
+      else if (m.role === "assistant") {
+        replies++;
+        if (m.tps > 0) { const v = Number(m.tps); tpsSum += v; tpsCnt++; lastTps = Math.round(v); }
+      }
+      const rLen = String(m.reasoning || "").length;
+      reasonChars += rLen;
+      chars += String(m.content || "").length + rLen + (m.tool_calls ? m.tool_calls.length * 160 : 0);
+    }
+    const avgTps = tpsCnt ? Math.round(tpsSum / tpsCnt) : 0;
     const tok = Math.round(chars / 4);
-    const lbl = tok >= 1000 ? `${(tok / 1000).toFixed(1)}k` : `${tok}`;
-    el.textContent = `${lbl} / ${limLbl}`;
-    el.classList.toggle("warn", tok > ctxLim * 0.72);
+    const pct = Math.min(100, Math.round((tok / Math.max(1, ctxLim)) * 100));
+    const limLbl = fmtCtx(ctxLim);
+    const lbl = tok >= 1e6 ? `${(tok / 1e6).toFixed(1)}M` : (tok >= 1000 ? `${(tok / 1000).toFixed(1)}k` : `${tok}`);
+    _lastTelStats = { turns, steps, replies, avgTps, lastTps, tok, ctxLim, pct, reasonChars };
+
+    const r = 5, c = 2 * Math.PI * r, off = c * (1 - pct / 100);
+    const ring = `<svg class="ctx-ring" viewBox="0 0 14 14"><circle cx="7" cy="7" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="2"/><circle cx="7" cy="7" r="${r}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" stroke-linecap="round"/></svg>`;
+    if (statusEl && !isRun) {
+      const base = `${turns} turn${turns === 1 ? "" : "s"} ${steps} step${steps === 1 ? "" : "s"}`;
+      statusEl.textContent = avgTps ? `${base} · ${avgTps} tok/s` : base;
+    }
+    el.innerHTML = `<svg class="ic" viewBox="0 0 24 24" style="width:12px;height:12px;opacity:0.78;"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span style="opacity:0.88;">${lbl} / ${limLbl}</span><span style="opacity:0.45;">·</span>${ring}<span>${pct}%</span>`;
+    el.classList.toggle("warn", pct >= 72);
+    if ($("statsPopover")?.classList.contains("open")) _renderStatsPopover();
+    if ($("ctxPopover")?.classList.contains("open")) _renderCtxPopover();
   }
+
+  document.addEventListener("click", (e) => {
+    const sb = $("telSpeedBtn"), sp = $("statsPopover");
+    const cb = $("ctxMeterBtn"), cp = $("ctxPopover");
+    if (sb && (e.target === sb || sb.contains(e.target))) {
+      e.stopPropagation();
+      const willOpen = !sp.classList.contains("open");
+      closeTelPopovers();
+      if (typeof closeFolderPopover === "function") closeFolderPopover();
+      if (typeof closePermPopover === "function") closePermPopover();
+      if (willOpen) { _renderStatsPopover(); sp.classList.add("open"); sb.classList.add("open"); }
+      return;
+    }
+    if (cb && (e.target === cb || cb.contains(e.target))) {
+      e.stopPropagation();
+      const willOpen = !cp.classList.contains("open");
+      closeTelPopovers();
+      if (typeof closeFolderPopover === "function") closeFolderPopover();
+      if (typeof closePermPopover === "function") closePermPopover();
+      if (willOpen) { _renderCtxPopover(); cp.classList.add("open"); cb.classList.add("open"); }
+      return;
+    }
+    if (sp?.classList.contains("open") && !sp.contains(e.target)) closeTelPopovers();
+    if (cp?.classList.contains("open") && !cp.contains(e.target)) closeTelPopovers();
+  });
 
   async function api(url, opts) {
     let r;
@@ -2533,21 +2928,29 @@
     }).catch(() => {});
   }
 
+  let _sendBtnInit = false;
   function updateRunControls() {
     const j = activeId ? jobsMap[activeId] : null;
     const isRun = j && j.status === "running";
     if ($("stopBtn")) $("stopBtn").style.display = isRun ? "inline-flex" : "none";
-    $("sendBtn").innerHTML = IC_SEND;
-    $("sendBtn").classList.remove("stop");
-    $("sendBtn").title = isRun ? "Send message to steer running agent" : "Send";
+    const sendBtn = $("sendBtn");
+    if (sendBtn && !_sendBtnInit) {
+      sendBtn.innerHTML = IC_SEND;
+      sendBtn.classList.remove("stop");
+      _sendBtnInit = true;
+    }
+    if (sendBtn) sendBtn.title = isRun ? "Send message to steer running agent" : "Send";
+    const sw = $("telSpeedWrap");
     if (isRun) {
       if (j.queue_pos > 1) $("statusLine").textContent = `Queued #${j.queue_pos}`;
       else if (j.tool_elapsed > 0) $("statusLine").textContent = `Tool ${j.tool_elapsed}s`;
-      else if (j.live_tps > 0) $("statusLine").textContent = `${j.live_tps} t/s · ${j.elapsed}s`;
+      else if (j.live_tps > 0) $("statusLine").textContent = `${j.live_tps} tok/s · ${j.elapsed}s`;
       else $("statusLine").textContent = `${j.elapsed}s`;
+      if (sw) sw.style.display = "inline-flex";
     } else {
       const n = Object.values(jobsMap).filter(x => x.status === "running").length;
-      $("statusLine").textContent = n ? `${n} running` : "";
+      if (n) { $("statusLine").textContent = `${n} running`; if (sw) sw.style.display = "inline-flex"; }
+      else { updateCtxMeter(); }
     }
   }
 
@@ -2573,14 +2976,7 @@
     lastMsgKey = ""; updateRunControls(); syncConvertBtn(); renderMessages(true);
   }
 
-  function syncConvertBtn() {
-    const btn = $("convertModeBtn");
-    if (!btn) return;
-    if (!activeId) { btn.style.display = "none"; return; }
-    btn.style.display = "inline-flex";
-    btn.textContent = mode === "agent" ? "→ Chat" : "→ Agent";
-    btn.title = mode === "agent" ? "Convert this session to Chat mode (no agent loop)" : "Convert this session to Agent mode";
-  }
+  function syncConvertBtn() {}
 
   async function convertCurrentSessionMode(targetMode) {
     if (!activeId) { await switchMode(targetMode); return; }
@@ -2595,7 +2991,6 @@
       $("statusLine").textContent = `Converted session to ${nextMode === "chat" ? "Chat" : "Agent"} mode`;
     } catch (e) { $("statusLine").textContent = e.message; }
   }
-  $("convertModeBtn").onclick = () => convertCurrentSessionMode();
 
   function makeSessionRow(s) {
     const el = document.createElement("div");
@@ -2735,10 +3130,12 @@
         const curWd = $("workdirInput").value.trim() || cfg.default_workdir || "";
         const shortWd = curWd.split(/[\\/]/).filter(Boolean).pop() || curWd || "Select folder";
         if ($("compFolderLabel")) $("compFolderLabel").textContent = shortWd;
+        if ($("compFolderWrap")) $("compFolderWrap").style.display = "inline-flex";
         if ($("compWorkdirBar")) $("compWorkdirBar").style.display = "flex";
         box.innerHTML = `<div class="empty"><div class="empty-mark">Madrigal</div><div class="empty-sub">What are we building?</div>${quickHtml}</div>`;
       } else {
-        if ($("compWorkdirBar")) $("compWorkdirBar").style.display = "none";
+        if ($("compFolderWrap")) $("compFolderWrap").style.display = "none";
+        if ($("compWorkdirBar")) $("compWorkdirBar").style.display = "flex";
         box.innerHTML = `<div class="empty"><div class="empty-mark">Madrigal</div><div class="empty-sub">Chat</div>${quickHtml}</div>`;
       }
       box.querySelectorAll("[data-qa]").forEach(b => {
@@ -3212,16 +3609,42 @@
   $("refreshFilesBtn").onclick = refreshFiles;
   $("viewerClose").onclick = () => $("viewerBg").classList.remove("open");
   $("previewClose").onclick = () => { $("previewBg").classList.remove("open"); $("previewFrame").srcdoc = ""; };
-  $("personaTag").onclick = async () => {
-    const order = ["default", "ctf", "coder", "critic"];
-    persona = order[(order.indexOf(persona) + 1) % order.length];
-    localStorage.setItem("qwen4_persona", persona);
-    syncPersonaTag();
-    $("statusLine").textContent = `Persona: ${persona}`;
-    if (activeId) {
-      try { await fetch(`/api/sessions/${activeId}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ persona }) }); } catch {}
-    }
+  function closePersonaPopover() {
+    const p = $("personaPopover");
+    if (p) p.style.display = "none";
+  }
+  function syncPersonaPopover() {
+    const cur = persona || "default";
+    document.querySelectorAll("[data-pers-chk]").forEach(s => { s.textContent = s.dataset.persChk === cur ? "✓" : ""; });
+    document.querySelectorAll("#personaPopover [data-pers]").forEach(b => { b.style.background = b.dataset.pers === cur ? "rgba(255,255,255,0.06)" : ""; });
+  }
+  $("personaTag").onclick = (e) => {
+    e.stopPropagation();
+    if (typeof closeTelPopovers === "function") closeTelPopovers();
+    if (typeof closeFolderPopover === "function") closeFolderPopover();
+    if (typeof closePermPopover === "function") closePermPopover();
+    const p = $("personaPopover");
+    if (!p) return;
+    syncPersonaPopover();
+    p.style.display = p.style.display === "flex" ? "none" : "flex";
   };
+  document.querySelectorAll("#personaPopover [data-pers]").forEach(btn => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      persona = btn.dataset.pers || "default";
+      localStorage.setItem("qwen4_persona", persona);
+      syncPersonaTag();
+      syncPersonaPopover();
+      closePersonaPopover();
+      if (activeId) {
+        try { await fetch(`/api/sessions/${activeId}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ persona }) }); } catch {}
+      }
+    };
+  });
+  document.addEventListener("click", (e) => {
+    const pp = $("personaPopover");
+    if (pp && pp.style.display === "flex" && !pp.contains(e.target) && !e.target.closest("#personaTag")) closePersonaPopover();
+  });
   let cmdSel = 0, cmdFiltered = [];
   function getCmdItems() {
     const acts = [
@@ -3686,52 +4109,11 @@
   let allModelsCache = [];
 
   function syncEffortBtn() {
-    const b = $("effortBtn");
-    if (!b) return;
     const e = (cfg.reasoning_effort || "medium").toLowerCase();
-    const label = e === "high" ? "high" : (e === "low" ? "low" : "med");
-    const color = e === "high" ? "#c084fc" : (e === "low" ? "#4ade80" : "#60a5fa");
-    b.textContent = `⚡ ${label} ▾`;
-    b.style.color = color;
-    b.title = `Reasoning effort: ${e}`;
-    document.querySelectorAll("[data-eff-chk]").forEach(s => { s.textContent = s.dataset.effChk === e ? "✓" : ""; });
-    document.querySelectorAll("#effortPopover [data-eff]").forEach(it => { it.style.background = it.dataset.eff === e ? "var(--surface-2)" : ""; });
     if ($("sEffort")) $("sEffort").value = e;
   }
 
-  function closeEffortPopover() {
-    const p = $("effortPopover");
-    if (p) p.style.display = "none";
-  }
-
-  $("effortBtn").onclick = (e) => {
-    e.stopPropagation();
-    closeFolderPopover();
-    closePermPopover();
-    const p = $("effortPopover");
-    if (!p) return;
-    syncEffortBtn();
-    p.style.display = p.style.display === "flex" ? "none" : "flex";
-  };
-
-  document.querySelectorAll("#effortPopover [data-eff]").forEach(it => {
-    it.onclick = async () => {
-      const next = it.dataset.eff;
-      closeEffortPopover();
-      cfg = await api("/api/config", {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({ reasoning_effort: next }),
-      });
-      syncEffortBtn();
-      $("statusLine").textContent = `Reasoning effort: ${next}`;
-    };
-  });
-
-  document.addEventListener("click", (e) => {
-    const ep = $("effortPopover");
-    if (ep && ep.style.display === "flex" && !ep.contains(e.target) && e.target !== $("effortBtn")) closeEffortPopover();
-  });
+  function closeEffortPopover() {}
 
   function syncModelBtn() {
     syncEffortBtn();
