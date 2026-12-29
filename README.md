@@ -174,7 +174,19 @@ Then compile `windows_app\Madrigal.iss` with **Inno Setup 6** (`ISCC.exe Madriga
 
 ## Screenshots
 
-> Add UI captures to `assets/` and link them here (e.g. `assets/composer.png`, `assets/browser-live.png`, `assets/settings-storage.png`).
+<p align="center">
+  <img src="assets/madrigal-home.png" alt="Madrigal Workspace" width="100%" />
+</p>
+
+| Unified Model, Effort & Mode Popover | Add Context & Commands Menu |
+| :---: | :---: |
+| <img src="assets/madrigal-popover.png" alt="Unified Default Popover" width="100%" /> | <img src="assets/madrigal-plus-menu.png" alt="Add Context Menu" width="100%" /> |
+
+<p align="center">
+  <img src="assets/madrigal-settings.png" alt="Multi-Provider Settings" width="92%" />
+  <br />
+  <sub>Multi-provider API accordion — keep DeepSeek, OpenRouter, Gemini, OpenAI, Groq, Together, Ollama, and Colab connected simultaneously.</sub>
+</p>
 
 ---
 
