@@ -864,8 +864,8 @@ TOOLS = [
             "name": "delegate_task",
             "description": (
                 "Spawn an isolated clean-context sub-agent to handle a focused sub-task "
-                "(e.g. scan many files, inspect logs, run verification checks) and return a structured verdict "
-                "(Status, Files, Findings, Blockers). Keeps your main context window clean."
+                "(e.g. scan many files, inspect logs, run verification checks, or prototype an isolated change) "
+                "and return a structured verdict (Status, Files, Findings, Blockers). Keeps your main context window clean."
             ),
             "parameters": {
                 "type": "object",
@@ -873,8 +873,26 @@ TOOLS = [
                     "task": {"type": "string", "description": "Clear, self-contained sub-task and what to return."},
                     "role": {"type": "string", "enum": ["research", "implement", "verify"], "description": "research = strictly read-only; implement = full workspace tools (agent mode only); verify = run checks/tests."},
                     "max_steps": {"type": "integer", "description": "Optional step cap (2-12, default 8)."},
+                    "isolated_worktree": {"type": "boolean", "description": "When true (with role=implement in a git repo), runs inside a temporary detached git worktree and returns its diff without touching the main working tree."},
                 },
                 "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "rollback_changes",
+            "description": (
+                "Automated regression recovery: cleanly reverse the last N file mutations (create/overwrite/move/delete) "
+                "or revert back to the last green test checkpoint in this session."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {"type": "integer", "description": "Number of recent file mutations to roll back (default 1, max 50)."},
+                    "to_last_green": {"type": "boolean", "description": "If true, roll back all edits made since the last passing run_tests checkpoint."},
+                },
             },
         },
     },
@@ -920,7 +938,7 @@ CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch
 PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task", "review_changes"}
 PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
 
-MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
+MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "rollback_changes", "run_command", "run_linux_command", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
 PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url"}
 
 
@@ -2157,6 +2175,40 @@ def undo_last_checkpoint(sid):
         os.remove(snap_path)
     _atomic_write_json(idx_path, idx, indent=2)
     return {"ok": True, "op": op, "restored": target_path, "remaining": len(idx)}
+
+
+def checkpoint_count(sid):
+    """Return current number of transaction-journal checkpoints for a session."""
+    if not sid or not safe_id(sid):
+        return 0
+    idx_path = os.path.join(CHECKPOINTS_DIR, sid, "index.json")
+    if not os.path.exists(idx_path):
+        return 0
+    try:
+        with open(idx_path, "r", encoding="utf-8") as rf:
+            return len(json.load(rf))
+    except Exception:
+        return 0
+
+
+def rollback_to_checkpoint(sid, target_count=None, steps=1):
+    """Roll back multiple transaction-journal mutations cleanly (automated regression recovery)."""
+    if not sid or not safe_id(sid):
+        return {"ok": False, "error": "Invalid session id."}
+    cur = checkpoint_count(sid)
+    if target_count is not None:
+        to_undo = max(0, cur - max(0, int(target_count)))
+    else:
+        to_undo = max(1, min(50, int(steps or 1)))
+    undone = []
+    for _ in range(to_undo):
+        r = undo_last_checkpoint(sid)
+        if not r.get("ok"):
+            break
+        undone.append({"op": r.get("op", "overwrite"), "path": r.get("restored")})
+    if not undone:
+        return {"ok": False, "error": "No checkpoints were rolled back.", "remaining": checkpoint_count(sid)}
+    return {"ok": True, "count": len(undone), "undone": undone, "remaining": checkpoint_count(sid)}
 
 
 def session_diff(sid):
@@ -4278,7 +4330,34 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             return _apply_unified_patch(args.get("patch", ""), workdir, sid=sid), {}
 
         if name == "run_tests":
-            return _auto_run_tests(workdir, target=args.get("target") or "", timeout=args.get("timeout") or 60), {}
+            out = _auto_run_tests(workdir, target=args.get("target") or "", timeout=args.get("timeout") or 60)
+            if sid and safe_id(sid):
+                sess = load_session(sid)
+                if sess is not None:
+                    cur_ck = checkpoint_count(sid)
+                    if " PASS" in out and "exit_code=0" in out:
+                        sess["last_green_ckpt"] = cur_ck
+                        save_session(sess)
+                    elif " FAIL" in out and isinstance(sess.get("last_green_ckpt"), int) and cur_ck > sess["last_green_ckpt"]:
+                        delta = cur_ck - sess["last_green_ckpt"]
+                        out += f"\n[Regression Recovery] Tests were last green {delta} file edit(s) ago (checkpoint #{sess['last_green_ckpt']}). Fix the root cause or call rollback_changes(to_last_green=true) to revert cleanly."
+            return out, {}
+
+        if name == "rollback_changes":
+            if not sid or not safe_id(sid):
+                return "ERROR: rollback_changes requires an active session.", {}
+            if args.get("to_last_green"):
+                sess = load_session(sid) or {}
+                mark = sess.get("last_green_ckpt")
+                if not isinstance(mark, int):
+                    return "ERROR: No passing test checkpoint recorded yet in this session. Specify steps=N instead.", {}
+                res = rollback_to_checkpoint(sid, target_count=mark)
+            else:
+                res = rollback_to_checkpoint(sid, steps=args.get("steps") or 1)
+            if not res.get("ok"):
+                return f"ERROR: {res.get('error', 'Rollback failed')}", {}
+            summary = ", ".join(f"{x['op']}:{os.path.basename(x['path'])}" for x in res["undone"][:10])
+            return f"OK: rolled back {res['count']} file mutation(s) [{summary}] (remaining checkpoints: {res['remaining']})", {}
 
         if name == "search_text":
             q_raw = (args.get("query") or "")
@@ -4754,8 +4833,8 @@ def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
     return (c or "VERDICT: APPROVE\n(empty reviewer response)").strip()[:4000]
 
 
-def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="agent", role="implement", max_steps=8, timeout_sec=90):
-    """Context-isolated worker with role-based permissions, step cap, wall-clock timeout, and structured verdict."""
+def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="agent", role="implement", max_steps=8, timeout_sec=90, isolated_worktree=False):
+    """Context-isolated worker with role-based permissions, optional git worktree isolation, step cap, timeout, and structured verdict."""
     eff_mode = (mode or "agent").strip().lower()
     eff_role = (role or ("research" if eff_mode != "agent" else "implement")).strip().lower()
     if eff_role not in ("research", "implement", "verify"):
@@ -4764,6 +4843,23 @@ def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="ag
         eff_role = "research"
     steps_cap = max(2, min(12, int(max_steps or 8)))
     deadline = time.time() + max(15, min(180, int(timeout_sec or 90)))
+
+    wt_dir = None
+    eff_workdir = workdir
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if isolated_worktree and eff_role == "implement" and eff_mode == "agent" and workdir and shutil.which("git"):
+        try:
+            import tempfile
+            chk = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=workdir, capture_output=True, text=True, timeout=8, creationflags=no_win)
+            if chk.returncode == 0 and "true" in (chk.stdout or "").lower():
+                cand = tempfile.mkdtemp(prefix="madrigal_wt_")
+                shutil.rmtree(cand, ignore_errors=True)
+                add_wt = subprocess.run(["git", "worktree", "add", "--detach", cand, "HEAD"], cwd=workdir, capture_output=True, text=True, timeout=20, creationflags=no_win)
+                if add_wt.returncode == 0 and os.path.isdir(cand):
+                    wt_dir = cand
+                    eff_workdir = cand
+        except Exception:
+            wt_dir = None
 
     sub_cfg = dict(cfg)
     sub_cfg["model"] = _select_routed_model(cfg, "subagent_research" if eff_role == "research" else "main")
@@ -4782,44 +4878,65 @@ def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="ag
         sub_tools = [t for t in TOOLS if t["function"]["name"] in allowed_ver]
         tool_exec_mode = "agent"
     else:
-        sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule", "review_changes") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+        sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule", "review_changes", "rollback_changes") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
         tool_exec_mode = "agent"
 
     msgs = [
         {
             "role": "system",
             "content": (
-                f"You are an isolated sub-agent worker (mode: {eff_mode}, role: {eff_role}).\nWorkspace: {workdir}\n"
+                f"You are an isolated sub-agent worker (mode: {eff_mode}, role: {eff_role}" + (", isolated_worktree: true" if wt_dir else "") + f").\nWorkspace: {eff_workdir}\n"
                 "Complete ONLY the assigned task using tools, verify facts directly, and end with a concise structured verdict:\n"
                 "Status: OK | BLOCKED\nFiles: exact paths/lines inspected or changed\nFindings: concrete facts/exit codes\nBlockers: none or exact issue\nZero fluff."
             ),
         },
         {"role": "user", "content": str(task or "")},
     ]
-    for _ in range(steps_cap):
-        if cancel_event.is_set():
-            return "Status: BLOCKED\nBlockers: Sub-agent cancelled."
-        if time.time() > deadline:
-            return f"Status: BLOCKED\nBlockers: Sub-agent timed out after {int(timeout_sec)}s."
-        c, r, tcs, _ = stream_llm_turn(sub_cfg, msgs, sub_tools, cancel_event, lambda *a: None)
-        if not tcs:
-            return (c or "(empty sub-agent response)").strip()[:4000]
-        a_sub = {"role": "assistant", "content": c or "", "tool_calls": tcs}
-        if r:
-            a_sub["reasoning_content"] = str(r)
-        msgs.append(a_sub)
-        for tc in tcs:
+    final_out = f"Status: BLOCKED\nBlockers: Sub-agent reached step cap ({steps_cap}) without a final summary. Ask a narrower follow-up task."
+    try:
+        for _ in range(steps_cap):
             if cancel_event.is_set():
-                return "Status: BLOCKED\nBlockers: Sub-agent cancelled."
-            fn = tc["function"]["name"]
-            fargs, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
-            if parse_err:
-                msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": parse_err})
-                continue
-            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid, mode=tool_exec_mode)
-            res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
-            msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
-    return f"Status: BLOCKED\nBlockers: Sub-agent reached step cap ({steps_cap}) without a final summary. Ask a narrower follow-up task."
+                final_out = "Status: BLOCKED\nBlockers: Sub-agent cancelled."
+                break
+            if time.time() > deadline:
+                final_out = f"Status: BLOCKED\nBlockers: Sub-agent timed out after {int(timeout_sec)}s."
+                break
+            c, r, tcs, _ = stream_llm_turn(sub_cfg, msgs, sub_tools, cancel_event, lambda *a: None)
+            if not tcs:
+                final_out = (c or "(empty sub-agent response)").strip()[:4000]
+                break
+            a_sub = {"role": "assistant", "content": c or "", "tool_calls": tcs}
+            if r:
+                a_sub["reasoning_content"] = str(r)
+            msgs.append(a_sub)
+            for tc in tcs:
+                if cancel_event.is_set():
+                    final_out = "Status: BLOCKED\nBlockers: Sub-agent cancelled."
+                    break
+                fn = tc["function"]["name"]
+                fargs, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
+                if parse_err:
+                    msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": parse_err})
+                    continue
+                res, _ = execute_tool(fn, fargs, eff_workdir, sid=(None if wt_dir else parent_sid), mode=tool_exec_mode)
+                res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
+                msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
+        if wt_dir:
+            try:
+                p_diff = subprocess.run(["git", "diff", "HEAD"], cwd=wt_dir, capture_output=True, text=True, timeout=12, creationflags=no_win)
+                wt_diff = (p_diff.stdout or "").strip()
+                if wt_diff:
+                    final_out += "\n\n[Isolated Worktree Diff]\n```diff\n" + wt_diff[:6000] + "\n```"
+            except Exception:
+                pass
+    finally:
+        if wt_dir:
+            try:
+                subprocess.run(["git", "worktree", "remove", "--force", wt_dir], cwd=workdir, capture_output=True, text=True, timeout=15, creationflags=no_win)
+            except Exception:
+                pass
+            shutil.rmtree(wt_dir, ignore_errors=True)
+    return final_out
 
 
 def build_mcp_awareness_block(query_text=""):
@@ -5894,9 +6011,10 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     sub_task = fn_args.get("task", "")
                     sub_role = fn_args.get("role") or ("research" if mode != "agent" else "implement")
                     sub_steps = fn_args.get("max_steps") or 8
+                    sub_wt = bool(fn_args.get("isolated_worktree"))
                     if acquire_llm_slot(sid, cancel):
                         try:
-                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel, mode=mode, role=sub_role, max_steps=sub_steps)
+                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel, mode=mode, role=sub_role, max_steps=sub_steps, isolated_worktree=sub_wt)
                         finally:
                             release_llm_slot(sid, acquired=True)
                     else:

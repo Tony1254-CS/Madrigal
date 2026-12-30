@@ -383,7 +383,68 @@ def run_offline_bench():
             finally:
                 shutil.rmtree(cdir, ignore_errors=True)
 
+        def t_regression_recovery_rollback():
+            sid = "bench_rec_" + str(int(time.time()))
+            cdir = os.path.join(app.CHECKPOINTS_DIR, sid)
+            sfile = os.path.join(app.SESSIONS_DIR, sid + ".json")
+            src_f = os.path.join(repo, "rec_mod.py")
+            tst_f = os.path.join(repo, "test_rec_mod.py")
+            with open(src_f, "w", encoding="utf-8") as f:
+                f.write("def val():\n    return 42\n")
+            with open(tst_f, "w", encoding="utf-8") as f:
+                f.write("import unittest\nfrom rec_mod import val\nclass T(unittest.TestCase):\n    def test_v(self):\n        self.assertEqual(val(), 42)\n")
+            app.save_session({"id": sid, "title": "rec", "mode": "agent", "workdir": repo, "messages": []})
+            try:
+                r1, _ = app.execute_tool("run_tests", {"target": "test_rec_mod.py"}, repo, sid=sid, mode="agent")
+                assert "PASS" in r1 and "exit_code=0" in r1, r1
+                app.execute_tool("write_file", {"path": src_f, "content": "def val():\n    return 99\n"}, repo, sid=sid, mode="agent")
+                r2, _ = app.execute_tool("run_tests", {"target": "test_rec_mod.py"}, repo, sid=sid, mode="agent")
+                assert "FAIL" in r2 and "[Regression Recovery]" in r2, r2
+                rb, _ = app.execute_tool("rollback_changes", {"to_last_green": True}, repo, sid=sid, mode="agent")
+                assert rb.startswith("OK: rolled back 1"), rb
+                r3, _ = app.execute_tool("run_tests", {"target": "test_rec_mod.py"}, repo, sid=sid, mode="agent")
+                assert "PASS" in r3 and "exit_code=0" in r3, r3
+                return "green -> break -> hint -> auto-rollback -> green"
+            finally:
+                shutil.rmtree(cdir, ignore_errors=True)
+                if os.path.exists(sfile):
+                    os.remove(sfile)
+
+        def t_worktree_isolated_subagent():
+            import subprocess, threading
+            if not shutil.which("git"):
+                return "skipped (git not on PATH)"
+            gdir = tempfile.mkdtemp(prefix="madrigal_git_")
+            orig = app.stream_llm_turn
+            step_n = [0]
+            try:
+                subprocess.run(["git", "init", "-q"], cwd=gdir, check=True)
+                subprocess.run(["git", "config", "user.email", "bench@local"], cwd=gdir, check=True)
+                subprocess.run(["git", "config", "user.name", "Bench"], cwd=gdir, check=True)
+                main_f = os.path.join(gdir, "hello.py")
+                with open(main_f, "w", encoding="utf-8") as f:
+                    f.write("X = 1\n")
+                subprocess.run(["git", "add", "hello.py"], cwd=gdir, check=True)
+                subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=gdir, check=True)
+
+                def fake_wt(sub_cfg, msgs, tools, cancel_event, cb):
+                    step_n[0] += 1
+                    if step_n[0] == 1:
+                        return ("", "", [{"id": "w1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "hello.py", "content": "X = 2\n"})}}], {})
+                    return ("Status: OK\nFiles: hello.py\nFindings: updated in worktree\nBlockers: none", "", [], {})
+
+                app.stream_llm_turn = fake_wt
+                out = app.run_isolated_subagent("update X", gdir, "bench_wt", {"model": "m", "temperature": 0.2, "max_tokens": 4096}, threading.Event(), mode="agent", role="implement", isolated_worktree=True)
+                assert "[Isolated Worktree Diff]" in out and "+X = 2" in out, out
+                assert open(main_f).read() == "X = 1\n", "main working tree was mutated!"
+                return "worktree diff returned, main tree untouched"
+            finally:
+                app.stream_llm_turn = orig
+                shutil.rmtree(gdir, ignore_errors=True)
+
         check("structured session changes API", t_structured_changes_api)
+        check("automated regression recovery rollback", t_regression_recovery_rollback)
+        check("git worktree isolated subagent", t_worktree_isolated_subagent)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
