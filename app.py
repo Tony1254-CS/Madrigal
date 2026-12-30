@@ -1764,7 +1764,16 @@ def list_sessions(query=""):
         running_ids = {k for k, v in JOBS.items() if v.get("status") == "running"}
     if not q:
         with LOCK:
-            idx = dict(_load_sessions_index_unlocked())
+            raw_idx = _load_sessions_index_unlocked()
+            stale = [sid for sid in list(raw_idx.keys()) if not os.path.isfile(os.path.join(SESSIONS_DIR, f"{sid}.json"))]
+            if stale:
+                for sid in stale:
+                    raw_idx.pop(sid, None)
+                try:
+                    _atomic_write_json(_SESSIONS_INDEX_PATH, raw_idx, indent=0)
+                except Exception:
+                    pass
+            idx = dict(raw_idx)
         for sid, meta in idx.items():
             row = dict(meta)
             row["running"] = sid in running_ids
@@ -2372,7 +2381,11 @@ def _remove_junction_safe(path):
 
 def _link_node_modules_safe(src_dir, dst_dir):
     """Fast junction/symlink for node_modules so forked web apps run `npm run dev` immediately without copying 500MB."""
-    src_nm = os.path.join(src_dir, "node_modules")
+    raw_nm = os.path.join(src_dir, "node_modules")
+    if not os.path.isdir(raw_nm):
+        return False
+    # Resolve realpath so a fork-of-a-fork never creates a dangling junction if the intermediate fork is discarded
+    src_nm = os.path.realpath(os.path.abspath(raw_nm))
     dst_nm = os.path.join(dst_dir, "node_modules")
     if not os.path.isdir(src_nm) or os.path.exists(dst_nm):
         return False
@@ -2501,6 +2514,13 @@ def _discard_fork_workspace(session):
                 os.remove(sp)
             except Exception:
                 pass
+        with LOCK:
+            idx = _load_sessions_index_unlocked()
+            if idx.pop(sid, None) is not None:
+                try:
+                    _atomic_write_json(_SESSIONS_INDEX_PATH, idx, indent=0)
+                except Exception:
+                    pass
     return {"ok": True, "parent_sid": parent_sid}
 
 
@@ -6950,7 +6970,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"diff": session_diff(sid)}) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
 
         if path.startswith("/api/sessions/") and path.endswith("/changes"):
-            sid = path.split("/", 4)[3]
+            parts = path.split("/")
+            sid = parts[3] if len(parts) == 5 else ""
             return self._send_json(200, session_changes_structured(sid)) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
 
         if path.startswith("/api/sessions/") and path.endswith("/stats"):
@@ -7437,7 +7458,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(500, {"ok": False, "error": str(exc)})
 
         if path.startswith("/api/sessions/") and path.endswith("/fork/apply"):
-            sid = path.split("/", 5)[3]
+            parts = path.split("/")
+            sid = parts[3] if len(parts) == 6 else ""
             if not safe_id(sid):
                 return self._send_json(400, {"ok": False, "error": "bad id"})
             s = load_session(sid)
@@ -7446,7 +7468,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, _apply_fork_to_parent(s))
 
         if path.startswith("/api/sessions/") and path.endswith("/fork/discard"):
-            sid = path.split("/", 5)[3]
+            parts = path.split("/")
+            sid = parts[3] if len(parts) == 6 else ""
             if not safe_id(sid):
                 return self._send_json(400, {"ok": False, "error": "bad id"})
             s = load_session(sid)
@@ -7455,7 +7478,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, _discard_fork_workspace(s))
 
         if path.startswith("/api/sessions/") and path.endswith("/fork"):
-            sid = path.split("/", 4)[3]
+            parts = path.split("/")
+            sid = parts[3] if len(parts) == 5 else ""
             if not safe_id(sid):
                 return self._send_json(400, {"error": "bad id"})
             src = load_session(sid)
@@ -7850,6 +7874,9 @@ class Handler(BaseHTTPRequestHandler):
                 if sid in JOBS:
                     JOBS[sid]["cancel"].set()
                     del JOBS[sid]
+            s_del = load_session(sid)
+            if s_del and s_del.get("fork_meta"):
+                _discard_fork_workspace(s_del)
             p = session_path(sid)
             if os.path.exists(p): os.remove(p)
             with LOCK:

@@ -409,6 +409,13 @@ def run_offline_bench():
                 shutil.rmtree(cdir, ignore_errors=True)
                 if os.path.exists(sfile):
                     os.remove(sfile)
+                with app.LOCK:
+                    idx = app._load_sessions_index_unlocked()
+                    if idx.pop(sid, None) is not None:
+                        try:
+                            app._atomic_write_json(app._SESSIONS_INDEX_PATH, idx, indent=0)
+                        except Exception:
+                            pass
 
         def t_worktree_isolated_subagent():
             import subprocess, threading
@@ -479,7 +486,77 @@ def run_offline_bench():
                 shutil.rmtree(os.path.join(app.CHECKPOINTS_DIR, fork_sid), ignore_errors=True)
 
         check("git worktree isolated subagent", t_worktree_isolated_subagent)
+        def t_http_api_fork_and_changes_roundtrip():
+            import http.client, threading
+            from http.server import ThreadingHTTPServer
+            orig_tok = app.AUTH_TOKEN
+            orig_port = app.PORT
+            app.AUTH_TOKEN = "bench_tok_123"
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+            port = srv.server_address[1]
+            app.PORT = port
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            pdir = tempfile.mkdtemp(prefix="madrigal_http_proj_")
+            psid = "bench_hp_" + str(int(time.time()))
+            fsid = None
+            try:
+                with open(os.path.join(pdir, "app_ui.html"), "w", encoding="utf-8") as f:
+                    f.write("<div>v1</div>\n")
+                app.save_session({"id": psid, "title": "http test", "mode": "agent", "workdir": pdir, "messages": []})
+
+                def req(method, path, body=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    hdrs = {
+                        "X-Madrigal-Token": "bench_tok_123",
+                        "Cookie": "madrigal_token=bench_tok_123",
+                        "Origin": f"http://127.0.0.1:{port}",
+                        "Content-Type": "application/json",
+                    }
+                    data = json.dumps(body).encode("utf-8") if body is not None else None
+                    conn.request(method, path, body=data, headers=hdrs)
+                    r = conn.getresponse()
+                    raw = r.read().decode("utf-8", errors="replace")
+                    conn.close()
+                    return r.status, (json.loads(raw) if raw.startswith("{") else raw)
+
+                # 1. Malformed route returns 400 (not 500 IndexError)
+                st_bad, _ = req("GET", "/api/sessions/changes")
+                assert st_bad == 400, st_bad
+
+                # 2. Fork via HTTP
+                st_fk, fk = req("POST", f"/api/sessions/{psid}/fork", {})
+                assert st_fk == 200 and fk.get("ok") and fk.get("fork_meta"), (st_fk, fk)
+                fsid = fk["session_id"]
+                fwd = fk["fork_meta"]["fork_workdir"]
+                assert os.path.isdir(fwd), fwd
+
+                # 3. Edit in fork & inspect /changes via HTTP
+                app.execute_tool("write_file", {"path": "app_ui.html", "content": "<div>v2</div>\n"}, fwd, sid=fsid, mode="agent")
+                st_ch, ch = req("GET", f"/api/sessions/{fsid}/changes")
+                assert st_ch == 200 and ch["total_files"] == 1 and ch["total_added"] == 1 and ch["total_removed"] == 1, (st_ch, ch)
+
+                # 4. Apply fork via HTTP
+                st_ap, ap = req("POST", f"/api/sessions/{fsid}/fork/apply", {})
+                assert st_ap == 200 and ap.get("ok") and open(os.path.join(pdir, "app_ui.html")).read() == "<div>v2</div>\n", (st_ap, ap)
+
+                # 5. Sidebar DELETE cleans up fork dir & index cleanly
+                st_del, _ = req("DELETE", f"/api/sessions/{fsid}")
+                assert st_del == 200 and not os.path.exists(fwd), (st_del, fwd)
+                req("DELETE", f"/api/sessions/{psid}")
+                return "HTTP 400 guard + fork + changes + apply + DELETE cleanup ok"
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                app.AUTH_TOKEN = orig_tok
+                app.PORT = orig_port
+                shutil.rmtree(pdir, ignore_errors=True)
+                shutil.rmtree(os.path.join(app.CHECKPOINTS_DIR, psid), ignore_errors=True)
+                if fsid:
+                    shutil.rmtree(os.path.join(app.CHECKPOINTS_DIR, fsid), ignore_errors=True)
+
         check("isolated workspace fork (2 UIs)", t_isolated_workspace_fork)
+        check("HTTP API fork/changes/delete roundtrip", t_http_api_fork_and_changes_roundtrip)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)

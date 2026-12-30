@@ -3131,7 +3131,7 @@
     const body = $("dBody");
     if (!body) return;
     if (!ch || !ch.total_files) {
-      $("dSummaryText").textContent = "0 files";
+      $("dTitlePill").innerHTML = `<b>For Session</b> <span>0 files</span>`;
       body.innerHTML = `<div style="margin:auto;color:var(--dim);font-size:12.5px;padding:24px;text-align:center;">No file changes recorded in this session yet.</div>`;
       return;
     }
@@ -3553,6 +3553,11 @@
         activeIdByMode["agent"] = null;
         localStorage.removeItem("qwen4_last_agent");
         activeSession = null;
+        lastSessionChanges = null;
+        lastSessionChangesId = "";
+        syncForkBanner();
+        $("dpanel").classList.remove("open");
+        syncResizers();
         lastMsgKey = "";
         updateRunControls();
         renderMessages(true);
@@ -3592,7 +3597,15 @@
   }
 
   async function openSession(id) {
-    activeId = id; activeSession = await api(`/api/sessions/${id}`);
+    let loaded = null;
+    try {
+      loaded = await api(`/api/sessions/${id}`);
+    } catch (e) {
+      $("statusLine").textContent = "Session no longer exists — refreshed list.";
+      await loadSessions($("searchInput").value);
+      return;
+    }
+    activeId = id; activeSession = loaded;
     const sm = activeSession.mode || "agent";
     activeIdByMode[sm] = id; localStorage.setItem(sm === "chat" ? "qwen4_last_chat" : "qwen4_last_agent", id);
     if (sm !== mode) { await switchMode(sm); return; }
@@ -4096,7 +4109,7 @@
   schedulePoll(600);
 
   // Events
-  $("newBtn").onclick = () => { activeId = null; activeIdByMode[mode] = null; localStorage.removeItem(mode === "chat" ? "qwen4_last_chat" : "qwen4_last_agent"); activeSession = null; pendingAtts = []; renderAttStrip(); renderPlan([]); lastMsgKey = ""; renderMessages(true); loadSessions($("searchInput").value); closeSidebarMobile(); $("input").focus(); };
+  $("newBtn").onclick = () => { activeId = null; activeIdByMode[mode] = null; localStorage.removeItem(mode === "chat" ? "qwen4_last_chat" : "qwen4_last_agent"); activeSession = null; lastSessionChanges = null; lastSessionChangesId = ""; syncForkBanner(); $("dpanel").classList.remove("open"); syncResizers(); pendingAtts = []; renderAttStrip(); renderPlan([]); lastMsgKey = ""; renderMessages(true); loadSessions($("searchInput").value); closeSidebarMobile(); $("input").focus(); };
   $("modeChat").onclick = () => switchMode("chat");
   $("modeAgent").onclick = () => switchMode("agent");
   $("sendBtn").onclick = send;
