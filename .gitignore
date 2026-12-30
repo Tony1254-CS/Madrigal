@@ -7,8 +7,9 @@ ngrok_token.txt
 ngrok_domain.txt
 madrigal_token.txt
 
-# Local user data, sessions, uploads, browser cookies
+# Local user data, sessions, uploads, browser cookies, local forks
 data/
+madrigal_forks/
 sessions/
 *.db
 
@@ -25,4 +26,4 @@ Thumbs.db
 # Windows desktop build artifacts
 windows_app/build/
 windows_app/dist/
-windows_app/*.spec
+windows_app/installer/
