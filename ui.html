@@ -1460,6 +1460,104 @@
   .b-empty { margin: auto; color: var(--dim); font-size: 12px; }
   .b-foot { padding: 4px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
 
+  /* Inline Files Changed Card (below agent turn) */
+  .fc-card {
+    max-width: 780px; width: 100%; margin: 10px auto 4px;
+    background: var(--surface); border: 1px solid var(--border-2);
+    border-radius: 12px; overflow: hidden; font-size: 12.5px;
+  }
+  .fc-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; cursor: pointer; user-select: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .fc-card.collapsed .fc-head { border-bottom: none; }
+  .fc-card.collapsed .fc-list { display: none; }
+  .fc-head-l { display: flex; align-items: center; gap: 8px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
+  .fc-add { color: #4ade80; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .fc-del { color: #f87171; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .fc-chev { color: var(--dim); transition: transform 0.15s ease; font-size: 11px; }
+  .fc-card.collapsed .fc-chev { transform: rotate(-90deg); }
+  .fc-review-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 11px; border-radius: 8px; border: 1px solid var(--border-2);
+    background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 500;
+    cursor: pointer; font-family: inherit; transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .fc-review-btn:hover { background: var(--surface-3); border-color: var(--accent); }
+  .fc-list { display: flex; flex-direction: column; padding: 4px 0; }
+  .fc-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 12px; cursor: pointer; transition: background 0.1s ease;
+  }
+  .fc-row:hover { background: rgba(255,255,255,0.045); }
+  html[data-theme="light"] .fc-row:hover { background: rgba(0,0,0,0.035); }
+  .fc-row-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .fc-ext {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 5px; font-size: 9.5px; font-weight: 700;
+    background: rgba(56,189,248,0.14); color: #38bdf8; flex-shrink: 0; font-family: ui-monospace, Consolas, monospace;
+  }
+  .fc-name { font-weight: 500; color: var(--text); white-space: nowrap; }
+  .fc-dir { color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fc-row-r { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-shrink: 0; font-family: ui-monospace, Consolas, monospace; }
+
+  /* Split-Screen Diff Review Panel */
+  .dpanel {
+    width: var(--dp-w, 52%); min-width: 300px; max-width: 78%;
+    background: var(--bg); border-left: 1px solid var(--border);
+    display: none; flex-direction: column; flex-shrink: 0; height: 100%;
+  }
+  .dpanel.open { display: flex; }
+  @media (max-width: 720px) { .dpanel { position: fixed; inset: 44px 0 0 0; width: 100%; max-width: 100%; z-index: 36; } }
+  .d-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--surface);
+  }
+  .d-bar-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .d-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+    border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px;
+  }
+  .d-pill b { color: var(--text); font-weight: 600; }
+  .d-bar-r { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .d-commit-bar {
+    display: none; align-items: center; gap: 6px; padding: 7px 10px;
+    border-bottom: 1px solid var(--border); background: var(--surface-2);
+  }
+  .d-commit-bar.open { display: flex; }
+  .d-commit-inp {
+    flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border-2); border-radius: 7px; padding: 5px 9px;
+    font-size: 12px; font-family: inherit; outline: none;
+  }
+  .d-commit-inp:focus { border-color: var(--accent); }
+  .d-commit-msg { font-size: 11px; padding: 4px 10px; border-bottom: 1px solid var(--border); display: none; }
+  .d-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 24px; display: flex; flex-direction: column; gap: 10px; }
+  .d-file { border: 1px solid var(--border-2); border-radius: 10px; overflow: hidden; background: var(--code-bg); }
+  .d-file-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; background: var(--surface); border-bottom: 1px solid var(--border);
+    cursor: pointer; user-select: none; font-size: 12px;
+  }
+  .d-file.collapsed .d-file-head { border-bottom: none; }
+  .d-file.collapsed .d-code-wrap { display: none; }
+  .d-code-wrap { overflow-x: auto; font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.5; }
+  .d-row { display: flex; min-width: max-content; }
+  .d-row.add { background: rgba(34, 197, 94, 0.14); }
+  .d-row.del { background: rgba(239, 68, 68, 0.16); }
+  .d-row.hunk { background: rgba(59, 130, 246, 0.08); color: var(--muted); font-size: 11px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .d-ln {
+    width: 44px; padding: 0 8px 0 4px; text-align: right; color: var(--dim);
+    user-select: none; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 11px;
+  }
+  .d-sig { width: 16px; text-align: center; user-select: none; flex-shrink: 0; font-weight: 600; }
+  .d-row.add .d-sig { color: #4ade80; }
+  .d-row.del .d-sig { color: #f87171; }
+  .d-txt { white-space: pre; padding-right: 14px; color: var(--text); }
+  .d-row.hunk .d-txt { color: var(--muted); padding: 2px 10px; }
+
   /* Right Files / Plan Panel */
   .rpanel {
     width: var(--rp-w, 250px); min-width: 180px; max-width: 50%;
@@ -1809,6 +1907,27 @@
       <span id="bTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
       <span id="bStatus"></span>
     </div>
+  </aside>
+
+  <div class="resizer hidden" id="resizerDiff"></div>
+  <aside class="dpanel" id="dpanel">
+    <div class="d-bar">
+      <div class="d-bar-l">
+        <span class="d-pill" id="dTitlePill"><b>For Session</b> <span id="dSummaryText">0 files</span></span>
+      </div>
+      <div class="d-bar-r">
+        <button class="btn btn-ghost" id="dUndoBtn" title="Undo last file change (/undo)" style="padding:4px 8px;font-size:11.5px;">Undo</button>
+        <button class="btn btn-primary" id="dCommitBtn" title="Stage & commit changed files with git" style="padding:4px 12px;font-size:11.5px;border-radius:999px;">Commit</button>
+        <button class="btn btn-ghost" id="dCloseBtn" title="Close diff review" style="padding:4px 6px;"><svg class="ic" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+    </div>
+    <div class="d-commit-bar" id="dCommitBar">
+      <input class="d-commit-inp" id="dCommitInp" placeholder="Commit message (e.g. feat: harden agent runtime)..." />
+      <button class="btn btn-primary" id="dCommitGoBtn" style="padding:5px 11px;font-size:11.5px;">Commit</button>
+      <button class="btn btn-ghost" id="dCommitCancelBtn" style="padding:5px 8px;font-size:11.5px;">Cancel</button>
+    </div>
+    <div class="d-commit-msg" id="dCommitMsg"></div>
+    <div class="d-body" id="dBody"></div>
   </aside>
 
   <div class="resizer hidden" id="resizerRight"></div>
@@ -2882,10 +3001,12 @@
   function syncResizers() {
     $("resizerLeft").classList.toggle("hidden", $("sidebar").classList.contains("collapsed"));
     $("resizerBrowser").classList.toggle("hidden", !$("bpanel").classList.contains("open"));
+    $("resizerDiff").classList.toggle("hidden", !$("dpanel").classList.contains("open"));
     $("resizerRight").classList.toggle("hidden", !$("rpanel").classList.contains("open"));
   }
   const sW = localStorage.getItem("qwen4_sb_w"); if (sW) document.documentElement.style.setProperty("--sb-w", sW + "px");
   const bW = localStorage.getItem("qwen4_bp_w"); if (bW) document.documentElement.style.setProperty("--bp-w", bW + "px");
+  const dW = localStorage.getItem("qwen4_dp_w"); if (dW) document.documentElement.style.setProperty("--dp-w", dW + "px");
   const rW = localStorage.getItem("qwen4_rp_w"); if (rW) document.documentElement.style.setProperty("--rp-w", rW + "px");
   if (localStorage.getItem("qwen4_sb_collapsed") === "1") $("sidebar").classList.add("collapsed");
   if (localStorage.getItem("qwen4_nav_hidden") === "1") { $("topHeader").classList.add("nav-hidden"); $("navRestoreBtn").classList.add("show"); }
@@ -2912,7 +3033,7 @@
     h.addEventListener("mousedown", (e) => {
       e.preventDefault(); h.classList.add("dragging");
       const startX = e.clientX;
-      const el = id === "resizerLeft" ? $("sidebar") : (id === "resizerBrowser" ? $("bpanel") : $("rpanel"));
+      const el = id === "resizerLeft" ? $("sidebar") : (id === "resizerBrowser" ? $("bpanel") : (id === "resizerDiff" ? $("dpanel") : $("rpanel")));
       const startW = el.getBoundingClientRect().width;
       const onMove = (ev) => {
         const w = Math.max(minPx, Math.min(maxPx, startW + (fromRight ? -(ev.clientX - startX) : (ev.clientX - startX))));
@@ -2925,7 +3046,130 @@
   }
   bindResizer("resizerLeft", "--sb-w", "qwen4_sb_w", 160, 440, false);
   bindResizer("resizerBrowser", "--bp-w", "qwen4_bp_w", 240, window.innerWidth * 0.78, true);
+  bindResizer("resizerDiff", "--dp-w", "qwen4_dp_w", 300, window.innerWidth * 0.78, true);
   bindResizer("resizerRight", "--rp-w", "qwen4_rp_w", 180, 500, true);
+
+  let lastSessionChanges = null;
+  let lastSessionChangesId = "";
+  function _fileExtBadge(ext) {
+    const e = (ext || "").replace(/^\./, "").toUpperCase();
+    return e ? e.slice(0, 3) : "F";
+  }
+  function renderInlineChangesCard() {
+    const box = $("messages");
+    if (!box) return;
+    const old = box.querySelector(".fc-card");
+    if (old) old.remove();
+    const ch = lastSessionChanges;
+    if (!ch || !ch.total_files || lastSessionChangesId !== activeId || mode !== "agent") return;
+    const card = document.createElement("div");
+    card.className = "fc-card";
+    card.innerHTML = `
+      <div class="fc-head">
+        <div class="fc-head-l">
+          <span>${ch.total_files} file${ch.total_files === 1 ? "" : "s"} changed</span>
+          <span class="fc-add">+${ch.total_added}</span>
+          <span class="fc-del">-${ch.total_removed}</span>
+          <span class="fc-chev">▾</span>
+        </div>
+        <button type="button" class="fc-review-btn" data-fc-review="1">
+          <svg class="ic" viewBox="0 0 24 24" style="width:13px;height:13px;"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 15h6M12 12v6"/></svg>
+          Review
+        </button>
+      </div>
+      <div class="fc-list">
+        ${ch.files.map((f, idx) => `
+          <div class="fc-row" data-fc-idx="${idx}">
+            <div class="fc-row-l">
+              <span class="fc-ext">${esc(_fileExtBadge(f.ext))}</span>
+              <span class="fc-name">${esc(f.name)}</span>
+              <span class="fc-dir">${esc(f.dir)}</span>
+            </div>
+            <div class="fc-row-r">
+              <span class="fc-add">+${f.added}</span>
+              <span class="fc-del">-${f.removed}</span>
+            </div>
+          </div>
+        `).join("")}
+      </div>`;
+    card.querySelector(".fc-head").onclick = (e) => {
+      if (e.target.closest("[data-fc-review]")) { e.stopPropagation(); openDiffPanel(); return; }
+      card.classList.toggle("collapsed");
+    };
+    card.querySelectorAll("[data-fc-idx]").forEach(row => {
+      row.onclick = () => openDiffPanel(Number(row.dataset.fcIdx));
+    });
+    box.appendChild(card);
+  }
+  function renderDiffPanel(focusIdx = -1) {
+    const ch = lastSessionChanges;
+    const body = $("dBody");
+    if (!body) return;
+    if (!ch || !ch.total_files) {
+      $("dSummaryText").textContent = "0 files";
+      body.innerHTML = `<div style="margin:auto;color:var(--dim);font-size:12.5px;padding:24px;text-align:center;">No file changes recorded in this session yet.</div>`;
+      return;
+    }
+    const title = activeSession?.title ? activeSession.title.slice(0, 34) : "Session";
+    $("dTitlePill").innerHTML = `<b>For Session</b> <span>${esc(title)} · ${ch.total_files}f <span class="fc-add">+${ch.total_added}</span> <span class="fc-del">-${ch.total_removed}</span></span>`;
+    body.innerHTML = ch.files.map((f, idx) => {
+      const rows = (f.lines || []).map(ln => {
+        if (ln.type === "hunk") {
+          return `<div class="d-row hunk"><span class="d-ln"></span><span class="d-ln"></span><span class="d-sig"></span><span class="d-txt">${esc(ln.text)}</span></div>`;
+        }
+        const sig = ln.type === "add" ? "+" : (ln.type === "del" ? "-" : " ");
+        return `<div class="d-row ${ln.type}"><span class="d-ln">${ln.old_ln ?? ""}</span><span class="d-ln">${ln.new_ln ?? ""}</span><span class="d-sig">${sig}</span><span class="d-txt">${esc(ln.text)}</span></div>`;
+      }).join("");
+      const trunc = f.truncated ? `<div class="d-row hunk"><span class="d-txt">... diff truncated at 600 lines ...</span></div>` : "";
+      return `
+        <div class="d-file" id="dFile_${idx}">
+          <div class="d-file-head" onclick="this.parentElement.classList.toggle('collapsed')">
+            <div class="fc-row-l">
+              <span class="fc-ext">${esc(_fileExtBadge(f.ext))}</span>
+              <span class="fc-name">${esc(f.name)}</span>
+              <span class="fc-dir">${esc(f.dir)}</span>
+            </div>
+            <div class="fc-row-r">
+              <span class="fc-add">+${f.added}</span>
+              <span class="fc-del">-${f.removed}</span>
+              <span class="fc-chev">▾</span>
+            </div>
+          </div>
+          <div class="d-code-wrap">${rows}${trunc}</div>
+        </div>`;
+    }).join("");
+    if (focusIdx >= 0) {
+      const target = $(`dFile_${focusIdx}`);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+  async function refreshSessionChanges(openAfter = false, focusIdx = -1) {
+    if (!activeId || mode !== "agent") {
+      lastSessionChanges = null;
+      lastSessionChangesId = "";
+      renderInlineChangesCard();
+      return;
+    }
+    try {
+      const ch = await api(`/api/sessions/${activeId}/changes`);
+      lastSessionChanges = ch;
+      lastSessionChangesId = activeId;
+      renderInlineChangesCard();
+      if (openAfter || $("dpanel").classList.contains("open")) {
+        if (openAfter) { $("dpanel").classList.add("open"); syncResizers(); }
+        renderDiffPanel(focusIdx);
+      }
+    } catch {}
+  }
+  function openDiffPanel(focusIdx = -1) {
+    $("dpanel").classList.add("open");
+    syncResizers();
+    if (lastSessionChanges && lastSessionChangesId === activeId) {
+      renderDiffPanel(focusIdx);
+    } else {
+      refreshSessionChanges(true, focusIdx);
+    }
+  }
 
   // Embedded split browser (auto Live 60fps iframe for localhost games/apps, Playwright screenshots for external sites)
   let bLiveMode = false;
@@ -3331,7 +3575,8 @@
     if (activeSession.persona) { persona = activeSession.persona; syncPersonaTag(); }
     lastMsgKey = ""; renderPlan(sm === "agent" ? (activeSession.plan || []) : []); syncConvertBtn(); renderMessages(true);
     loadSessions($("searchInput").value);
-    if (sm === "agent" && $("rpanel").classList.contains("open")) refreshFiles();
+    if (sm === "agent") { refreshSessionChanges(); if ($("rpanel").classList.contains("open")) refreshFiles(); }
+    else { lastSessionChanges = null; $("dpanel").classList.remove("open"); syncResizers(); }
   }
 
   function renderMessages(force = false) {
@@ -3475,6 +3720,7 @@
         }
       }
     }
+    renderInlineChangesCard();
     if (nearBottom || force) box.scrollTop = box.scrollHeight;
   }
 
@@ -3803,7 +4049,10 @@
         activeSession = await api(`/api/sessions/${activeId}`);
         if (mode === "agent") renderPlan(activeSession.plan || []);
         renderMessages();
-        if (mode === "agent" && $("rpanel").classList.contains("open") && jobsMap[activeId]?.status !== "running") refreshFiles();
+        if (mode === "agent" && jobsMap[activeId]?.status !== "running") {
+          refreshSessionChanges();
+          if ($("rpanel").classList.contains("open")) refreshFiles();
+        }
       }
       if (runningIds.length > 0) nextMs = 600;
       if ((++pollTick % 6) === 0 || prevRun !== nowRun) refreshApprovalsBadge();
@@ -3855,6 +4104,70 @@
   $("toggleFilesBtn").onclick = () => { if ($("rpanel").classList.toggle("open")) refreshFiles(); syncResizers(); };
   $("toggleBrowserBtn").onclick = () => { $("bpanel").classList.toggle("open"); syncResizers(); };
   $("bCloseBtn").onclick = () => { $("bpanel").classList.remove("open"); syncResizers(); };
+  $("dCloseBtn").onclick = () => { $("dpanel").classList.remove("open"); syncResizers(); };
+  $("dCommitBtn").onclick = () => {
+    const bar = $("dCommitBar");
+    const open = !bar.classList.contains("open");
+    bar.classList.toggle("open", open);
+    if (open) {
+      $("dCommitMsg").style.display = "none";
+      if (!$("dCommitInp").value.trim() && activeSession?.title) {
+        $("dCommitInp").value = `chore: ${activeSession.title.slice(0, 60)}`;
+      }
+      $("dCommitInp").focus();
+      $("dCommitInp").select();
+    }
+  };
+  $("dCommitCancelBtn").onclick = () => { $("dCommitBar").classList.remove("open"); };
+  async function runDiffCommit() {
+    const msg = $("dCommitInp").value.trim();
+    const outEl = $("dCommitMsg");
+    if (!msg) { outEl.style.display = "block"; outEl.style.color = "#f87171"; outEl.textContent = "Enter a commit message."; return; }
+    $("dCommitGoBtn").disabled = true;
+    outEl.style.display = "block"; outEl.style.color = "var(--muted)"; outEl.textContent = "Committing...";
+    try {
+      const files = (lastSessionChanges?.files || []).map(f => f.path);
+      const r = await api("/api/git/commit", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ workdir: $("workdirInput").value.trim(), message: msg, files }),
+      });
+      if (r.ok) {
+        outEl.style.color = "#4ade80";
+        outEl.textContent = (r.output || "Committed!").split("\n")[0];
+        $("dCommitBar").classList.remove("open");
+        $("dCommitInp").value = "";
+      } else {
+        outEl.style.color = "#f87171";
+        outEl.textContent = r.error || "Commit failed";
+      }
+    } catch (e) {
+      outEl.style.color = "#f87171";
+      outEl.textContent = e.message || "Commit failed";
+    } finally {
+      $("dCommitGoBtn").disabled = false;
+    }
+  }
+  $("dCommitGoBtn").onclick = runDiffCommit;
+  $("dCommitInp").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runDiffCommit(); } else if (e.key === "Escape") { $("dCommitBar").classList.remove("open"); } });
+  $("dUndoBtn").onclick = async () => {
+    if (!activeId) return;
+    const outEl = $("dCommitMsg");
+    try {
+      const u = await api(`/api/sessions/${activeId}/undo`, { method: "POST" });
+      outEl.style.display = "block";
+      if (u.ok) {
+        outEl.style.color = "#4ade80";
+        outEl.textContent = `Undid ${u.op || "edit"}: ${u.restored} (${u.remaining} left)`;
+        await refreshSessionChanges();
+        if ($("rpanel").classList.contains("open")) refreshFiles();
+      } else {
+        outEl.style.color = "#f87171";
+        outEl.textContent = u.error || "Nothing to undo";
+      }
+    } catch (e) {
+      outEl.style.display = "block"; outEl.style.color = "#f87171"; outEl.textContent = e.message;
+    }
+  };
   $("bGoBtn").onclick = () => {
     const u = $("bUrlInput").value.trim();
     if (!u) return;

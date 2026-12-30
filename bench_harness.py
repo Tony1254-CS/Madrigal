@@ -367,6 +367,23 @@ def run_offline_bench():
         check("subagent role isolation + opt-in routing", t_subagent_role_and_routing)
         check("targeted test orchestration", t_targeted_test_orchestration)
         check("incremental symbol cache + search", t_incremental_index_and_search)
+        def t_structured_changes_api():
+            sid = "bench_ch_" + str(int(time.time()))
+            cdir = os.path.join(app.CHECKPOINTS_DIR, sid)
+            fp = os.path.join(repo, "diff_demo.py")
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write("a = 1\nb = 2\n")
+            try:
+                app.execute_tool("write_file", {"path": fp, "content": "a = 1\nb = 20\nc = 30\n"}, repo, sid=sid, mode="agent")
+                ch = app.session_changes_structured(sid)
+                assert ch["total_files"] == 1 and ch["total_added"] == 2 and ch["total_removed"] == 1, ch
+                f0 = ch["files"][0]
+                assert f0["name"] == "diff_demo.py" and any(l["type"] == "add" and l["text"] == "c = 30" for l in f0["lines"]), f0
+                return "+2 -1 structured diff hunks ok"
+            finally:
+                shutil.rmtree(cdir, ignore_errors=True)
+
+        check("structured session changes API", t_structured_changes_api)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
