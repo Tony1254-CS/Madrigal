@@ -2193,6 +2193,107 @@ def session_diff(sid):
     return "\n".join(diffs)[:20000] or "(no net changes)"
 
 
+def session_changes_structured(sid, max_lines_per_file=600):
+    """Return structured per-file diff data (added/removed counts + numbered unified hunks) for the Review UI."""
+    import difflib
+    empty = {"total_files": 0, "total_added": 0, "total_removed": 0, "files": []}
+    if not safe_id(sid):
+        return empty
+    cdir = os.path.join(CHECKPOINTS_DIR, sid)
+    idx_path = os.path.join(cdir, "index.json")
+    if not os.path.exists(idx_path):
+        return empty
+    try:
+        with open(idx_path, "r", encoding="utf-8") as rf:
+            idx = json.load(rf)
+    except Exception:
+        return empty
+    if not idx:
+        return empty
+    first_by_path = collections.OrderedDict()
+    for item in idx:
+        p = item.get("path")
+        if p and p not in first_by_path:
+            snap = _safe_checkpoint_snap(cdir, item.get("snap"))
+            first_by_path[p] = (snap, item.get("op") or "overwrite")
+    hunk_re = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    files_out = []
+    tot_add = 0
+    tot_rem = 0
+    for fp, (snap, op) in first_by_path.items():
+        if snap and os.path.exists(snap):
+            old = open(snap, "r", encoding="utf-8", errors="replace").readlines()
+        elif op == "create":
+            old = []
+        else:
+            continue
+        new = open(fp, "r", encoding="utf-8", errors="replace").readlines() if os.path.isfile(fp) else []
+        udiff = list(difflib.unified_diff(old, new, fromfile=f"a/{os.path.basename(fp)}", tofile=f"b/{os.path.basename(fp)}", n=3))
+        if not udiff:
+            continue
+        added = 0
+        removed = 0
+        lines = []
+        old_ln = 0
+        new_ln = 0
+        truncated = False
+        for raw in udiff[2:]:  # skip --- / +++ headers
+            txt = raw.rstrip("\r\n")
+            if txt.startswith("@@"):
+                m = hunk_re.match(txt)
+                if m:
+                    old_ln = int(m.group(1))
+                    new_ln = int(m.group(2))
+                if len(lines) < max_lines_per_file:
+                    lines.append({"type": "hunk", "old_ln": None, "new_ln": None, "text": txt})
+                else:
+                    truncated = True
+            elif txt.startswith("+"):
+                added += 1
+                if len(lines) < max_lines_per_file:
+                    lines.append({"type": "add", "old_ln": None, "new_ln": new_ln, "text": txt[1:]})
+                else:
+                    truncated = True
+                new_ln += 1
+            elif txt.startswith("-"):
+                removed += 1
+                if len(lines) < max_lines_per_file:
+                    lines.append({"type": "del", "old_ln": old_ln, "new_ln": None, "text": txt[1:]})
+                else:
+                    truncated = True
+                old_ln += 1
+            elif txt.startswith("\\"):
+                continue
+            else:
+                if len(lines) < max_lines_per_file:
+                    lines.append({"type": "ctx", "old_ln": old_ln, "new_ln": new_ln, "text": txt[1:] if txt.startswith(" ") else txt})
+                else:
+                    truncated = True
+                old_ln += 1
+                new_ln += 1
+        tot_add += added
+        tot_rem += removed
+        norm_p = fp.replace("\\", "/")
+        dir_p = os.path.dirname(norm_p)
+        files_out.append({
+            "path": fp,
+            "name": os.path.basename(fp),
+            "dir": dir_p,
+            "ext": os.path.splitext(fp)[1].lower(),
+            "op": op,
+            "added": added,
+            "removed": removed,
+            "truncated": truncated,
+            "lines": lines,
+        })
+    return {
+        "total_files": len(files_out),
+        "total_added": tot_add,
+        "total_removed": tot_rem,
+        "files": files_out,
+    }
+
+
 def load_user_memory():
     if not os.path.isfile(MEMORY_PATH):
         return ""
@@ -3516,6 +3617,28 @@ def _extract_symbols_from_file(fp):
     return syms
 
 
+_FILE_SYM_CACHE = collections.OrderedDict()
+_FILE_SYM_CACHE_MAX = 2000
+
+
+def _extract_symbols_cached(fp):
+    """Incremental per-file symbol cache keyed by (path, mtime_ns, size)."""
+    try:
+        st = os.stat(fp)
+        key = (os.path.abspath(fp), st.st_mtime_ns, st.st_size)
+    except Exception:
+        return _extract_symbols_from_file(fp)
+    cached = _FILE_SYM_CACHE.get(key)
+    if cached is not None:
+        _FILE_SYM_CACHE.move_to_end(key)
+        return cached
+    syms = _extract_symbols_from_file(fp)
+    _FILE_SYM_CACHE[key] = syms
+    while len(_FILE_SYM_CACHE) > _FILE_SYM_CACHE_MAX:
+        _FILE_SYM_CACHE.popitem(last=False)
+    return syms
+
+
 def build_repo_map(workdir, max_chars=2400, subpath="", query=""):
     """Build a compact AST/symbol map of the workspace, cached by directory/file mtimes."""
     root = resolve_path(subpath or ".", workdir)
@@ -3540,7 +3663,7 @@ def build_repo_map(workdir, max_chars=2400, subpath="", query=""):
             file_count += 1
             if file_count > 300:
                 break
-            syms = _extract_symbols_from_file(fp)
+            syms = _extract_symbols_cached(fp)
             if q_low:
                 if q_low not in rel.lower():
                     syms = [s for s in syms if q_low in s[2].lower()]
@@ -3840,11 +3963,47 @@ def _edit_impact_hint(edited_text, filepath, workdir):
     return ("\n[Cross-file caller impact — verify these aren't broken]\n" + "\n".join(hints)) if hints else ""
 
 
+def _resolve_targeted_test(wd, tgt):
+    """If tgt points to a source file, auto-discover its matching test file for fast targeted execution."""
+    if not tgt:
+        return ""
+    base = os.path.basename(tgt)
+    stem, ext = os.path.splitext(base)
+    low = base.lower()
+    if low.startswith("test_") or low.endswith(("_test.py", ".test.ts", ".spec.ts", ".test.js", ".spec.js", ".test.tsx", ".spec.tsx")):
+        return tgt
+    cands = []
+    if ext == ".py":
+        cands = [f"test_{stem}.py", f"{stem}_test.py", os.path.join("tests", f"test_{stem}.py"), os.path.join("tests", f"{stem}_test.py")]
+    elif ext in (".ts", ".tsx", ".js", ".jsx"):
+        for sfx in (".test", ".spec"):
+            cands.extend([f"{stem}{sfx}{ext}", os.path.join("__tests__", f"{stem}{sfx}{ext}"), os.path.join("tests", f"{stem}{sfx}{ext}")])
+    for c in cands:
+        full = os.path.join(wd, c)
+        if os.path.isfile(full):
+            return c.replace("\\", "/")
+    return tgt
+
+
+def _summarize_test_failures(out):
+    """Extract failing test names / error lines into a crisp top summary."""
+    hits = []
+    for ln in (out or "").splitlines():
+        s = ln.strip()
+        if re.match(r"^(FAILED|FAIL|ERROR)\b", s) or any(k in s for k in ("AssertionError:", "SyntaxError:", "TypeError:", "ImportError:", "ModuleNotFoundError:")):
+            if s not in hits:
+                hits.append(s[:160])
+        if len(hits) >= 8:
+            break
+    return ("\n[Failure Summary]\n" + "\n".join(f"  - {h}" for h in hits) + "\n") if hits else ""
+
+
 def _auto_run_tests(workdir, target="", timeout=60):
-    """Auto-detect and run the project's test runner with CREATE_NO_WINDOW and bounded timeout."""
+    """Auto-detect and run the project's test runner with targeted file mapping, CREATE_NO_WINDOW, and failure summary."""
     wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
     t_sec = max(10, min(120, int(timeout or 60)))
-    tgt = str(target or "").strip()
+    raw_tgt = str(target or "").strip()
+    tgt = _resolve_targeted_test(wd, raw_tgt)
     no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     cmd = None
     label = ""
@@ -3888,7 +4047,9 @@ def _auto_run_tests(workdir, target="", timeout=60):
         p = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, timeout=t_sec, creationflags=no_win)
         out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
         status = "PASS" if p.returncode == 0 else "FAIL"
-        return f"[{label} {status} — exit_code={p.returncode}]\n{compact_text(out or '(no output)', 10000)}"
+        mapped_note = f" (mapped {raw_tgt} -> {tgt})" if (raw_tgt and tgt and tgt != raw_tgt) else ""
+        fail_sum = _summarize_test_failures(out) if p.returncode != 0 else ""
+        return f"[{label} {status}{mapped_note} — exit_code={p.returncode}]\n{fail_sum}{compact_text(out or '(no output)', 10000)}"
     except subprocess.TimeoutExpired:
         return f"[{label} TIMEOUT after {t_sec}s]"
     except Exception as exc:
@@ -4120,8 +4281,28 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             return _auto_run_tests(workdir, target=args.get("target") or "", timeout=args.get("timeout") or 60), {}
 
         if name == "search_text":
-            q = (args.get("query") or "").lower()
+            q_raw = (args.get("query") or "")
+            q = q_raw.lower()
             root_dir = resolve_path(args.get("path") or ".", workdir)
+            if not q_raw:
+                return "No matches found.", {}
+            rg_bin = shutil.which("rg")
+            if rg_bin and os.path.isdir(root_dir):
+                try:
+                    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                    p = subprocess.run(
+                        [rg_bin, "--no-heading", "--line-number", "--ignore-case", "--fixed-strings", "--max-filesize", "1M", "--", q_raw, "."],
+                        cwd=root_dir, capture_output=True, text=True, timeout=15, creationflags=no_win,
+                    )
+                    if p.returncode in (0, 1):
+                        lines = [ln[:180] for ln in (p.stdout or "").splitlines() if ln.strip()]
+                        if not lines:
+                            return "No matches found.", {}
+                        if len(lines) > 80:
+                            return "\n".join(lines[:80]) + "\n...[capped at 80]", {}
+                        return "\n".join(lines), {}
+                except Exception:
+                    pass
             hits = []
             for r, dirs, files in os.walk(root_dir):
                 dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv", "venv"}]
@@ -4461,6 +4642,7 @@ def summarize_evicted_with_llm(cfg, prev_summary, evicted_items, cancel_event, o
     user_prompt += "NEW EVICTED TURNS:\n" + "\n\n".join(transcript_parts)
 
     sum_cfg = dict(cfg)
+    sum_cfg["model"] = _select_routed_model(cfg, "summary")
     sum_cfg["temperature"] = 0.25
     sum_cfg["max_tokens"] = 2048
     sum_cfg["_disable_thinking"] = True
@@ -6491,6 +6673,10 @@ class Handler(BaseHTTPRequestHandler):
             sid = path.split("/", 4)[3]
             return self._send_json(200, {"diff": session_diff(sid)}) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
 
+        if path.startswith("/api/sessions/") and path.endswith("/changes"):
+            sid = path.split("/", 4)[3]
+            return self._send_json(200, session_changes_structured(sid)) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
+
         if path.startswith("/api/sessions/") and path.endswith("/stats"):
             sid = path.split("/", 4)[3]
             s = load_session(sid) if safe_id(sid) else None
@@ -6940,6 +7126,39 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/sessions/") and path.endswith("/undo"):
             sid = path.split("/", 4)[3]
             return self._send_json(200, undo_last_checkpoint(sid)) if safe_id(sid) else self._send_json(400, {"error": "bad id"})
+
+        if path == "/api/git/commit":
+            body = self._read_json()
+            msg = (body.get("message") or "").strip()
+            if not msg:
+                return self._send_json(400, {"ok": False, "error": "Commit message is required."})
+            wd = (body.get("workdir") or load_config().get("default_workdir") or BASE_DIR).strip()
+            if not os.path.isdir(wd):
+                return self._send_json(400, {"ok": False, "error": f"Invalid workspace directory: {wd}"})
+            if not shutil.which("git"):
+                return self._send_json(400, {"ok": False, "error": "git is not installed on PATH."})
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            raw_files = body.get("files") if isinstance(body.get("files"), list) else []
+            safe_files = []
+            for fp in raw_files:
+                try:
+                    rp = resolve_path(str(fp), wd)
+                    if _is_within_workdir(rp, wd):
+                        safe_files.append(os.path.relpath(rp, wd))
+                except Exception:
+                    continue
+            try:
+                add_cmd = ["git", "add", "--"] + safe_files if safe_files else ["git", "add", "-A"]
+                p_add = subprocess.run(add_cmd, cwd=wd, capture_output=True, text=True, timeout=20, creationflags=no_win)
+                if p_add.returncode != 0:
+                    return self._send_json(400, {"ok": False, "error": (p_add.stderr or p_add.stdout or "git add failed").strip()})
+                p_com = subprocess.run(["git", "commit", "-m", msg], cwd=wd, capture_output=True, text=True, timeout=25, creationflags=no_win)
+                out = ((p_com.stdout or "") + ("\n" + p_com.stderr if p_com.stderr else "")).strip()
+                if p_com.returncode != 0:
+                    return self._send_json(400, {"ok": False, "error": out or "git commit failed"})
+                return self._send_json(200, {"ok": True, "output": out})
+            except Exception as exc:
+                return self._send_json(500, {"ok": False, "error": str(exc)})
 
         if path.startswith("/api/sessions/") and path.endswith("/fork"):
             sid = path.split("/", 4)[3]

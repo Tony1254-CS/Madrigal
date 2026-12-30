@@ -284,6 +284,76 @@ def run_offline_bench():
             assert "aliased.py:2:" not in out and "aliased.py:3:" not in out, out
             return "alias resolved, comment/string noise skipped"
 
+        def t_independent_code_review():
+            import threading
+            sid = "bench_rev_" + str(int(time.time()))
+            cdir = os.path.join(app.CHECKPOINTS_DIR, sid)
+            fp = os.path.join(repo, "review_target.py")
+            with open(fp, "w", encoding="utf-8") as f:
+                f.write("def calc(a, b):\n    return a + b\n")
+            seen = {}
+            orig = app.stream_llm_turn
+            try:
+                app.execute_tool("write_file", {"path": fp, "content": "def calc(a, b):\n    return a + b + 0\n"}, repo, sid=sid, mode="agent")
+
+                def fake_rev(rev_cfg, msgs, tools, cancel_event, cb):
+                    seen["tools"] = tools
+                    seen["temp"] = rev_cfg.get("temperature")
+                    seen["diff"] = msgs[1]["content"]
+                    return ("VERDICT: APPROVE\nFINDINGS: None", "", [], {})
+
+                app.stream_llm_turn = fake_rev
+                verdict = app.run_independent_code_review(repo, sid, {"model": "main-m", "temperature": 0.6, "max_tokens": 8192}, threading.Event())
+                assert "VERDICT: APPROVE" in verdict, verdict
+                assert seen["tools"] == [] and seen["temp"] <= 0.25 and "+    return a + b + 0" in seen["diff"], seen
+                return "zero-tool clean-context diff review ok"
+            finally:
+                app.stream_llm_turn = orig
+                shutil.rmtree(cdir, ignore_errors=True)
+
+        def t_subagent_role_and_routing():
+            import threading
+            cfg_off = {"model": "flagship-m", "fast_model": "flash-m", "smart_routing": False, "temperature": 0.35, "max_tokens": 4096}
+            cfg_on = {**cfg_off, "smart_routing": True}
+            assert app._select_routed_model(cfg_off, "subagent_research") == "flagship-m"
+            assert app._select_routed_model(cfg_on, "subagent_research") == "flash-m"
+            assert app._select_routed_model(cfg_on, "review") == "flagship-m"
+
+            seen = {}
+            orig = app.stream_llm_turn
+            def fake_sub(sub_cfg, msgs, tools, cancel_event, cb):
+                seen["model"] = sub_cfg.get("model")
+                seen["tools"] = {t["function"]["name"] for t in tools}
+                return ("Status: OK\nFiles: math_utils.py\nFindings: clean\nBlockers: none", "", [], {})
+
+            app.stream_llm_turn = fake_sub
+            try:
+                out = app.run_isolated_subagent("inspect", repo, "bench_role", cfg_on, threading.Event(), mode="agent", role="research", max_steps=4)
+            finally:
+                app.stream_llm_turn = orig
+            assert seen["model"] == "flash-m" and "write_file" not in seen["tools"] and "run_command" not in seen["tools"], seen
+            assert "Status: OK" in out, out
+            return "research role read-only + opt-in routing ok"
+
+        def t_targeted_test_orchestration():
+            tf = os.path.join(repo, "test_math_utils.py")
+            with open(tf, "w", encoding="utf-8") as f:
+                f.write("def test_ok():\n    assert 1 + 1 == 2\n")
+            mapped = app._resolve_targeted_test(repo, "math_utils.py")
+            assert mapped == "test_math_utils.py", mapped
+            fsum = app._summarize_test_failures("FAILED test_math_utils.py::test_x\nE   AssertionError: 1 != 2")
+            assert "FAILED test_math_utils.py::test_x" in fsum and "AssertionError: 1 != 2" in fsum, fsum
+            return "source->test mapping + failure summary ok"
+
+        def t_incremental_index_and_search():
+            fp = os.path.join(repo, "math_utils.py")
+            s1 = app._extract_symbols_cached(fp)
+            s2 = app._extract_symbols_cached(fp)
+            assert s1 is s2, "expected incremental cache hit"
+            res, _ = app.execute_tool("search_text", {"query": "compute_total", "path": "."}, repo, mode="agent")
+            assert "service.py" in res, res
+            return "mtime/size symbol cache hit + search ok"
+
         check("repo_map (AST + TS)", t_repo_map)
         check("find_references (DEF/REF)", t_find_refs)
         check("find_references AST alias + noise filter", t_ast_alias_refs)
@@ -293,6 +363,10 @@ def run_offline_bench():
         check("checkpoint journal undo (CRUD)", t_checkpoint_journal_undo)
         check("context TTL + router + capabilities", t_context_ttl_and_capabilities)
         check("terminal auto_safe hardening", t_terminal_policy_hardening)
+        check("independent code review", t_independent_code_review)
+        check("subagent role isolation + opt-in routing", t_subagent_role_and_routing)
+        check("targeted test orchestration", t_targeted_test_orchestration)
+        check("incremental symbol cache + search", t_incremental_index_and_search)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
