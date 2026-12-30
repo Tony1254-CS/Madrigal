@@ -168,9 +168,131 @@ def run_offline_bench():
             assert sys_len < 7500, f"system prompt too noisy: {sys_len} chars"
             return f"{sys_len} chars (~{sys_len//4} tok)"
 
+        def t_plan_delegate_guard():
+            import threading
+            seen_tools = []
+            seen_temp = []
+            orig = app.stream_llm_turn
+            step_n = [0]
+
+            def fake_stream(sub_cfg, msgs, tools, cancel_event, cb):
+                step_n[0] += 1
+                seen_temp.append(sub_cfg.get("temperature"))
+                seen_tools.append({t["function"]["name"] for t in tools})
+                if step_n[0] == 1:
+                    return ("", "", [
+                        {"id": "d1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "pwn.txt", "content": "escape"})}},
+                        {"id": "d2", "type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": "echo pwn"})}},
+                    ], {})
+                return ("done", "", [], {})
+
+            app.stream_llm_turn = fake_stream
+            try:
+                app.run_isolated_subagent("try escape", repo, "bench_plan_del", {"temperature": 0.15, "max_tokens": 4096}, threading.Event(), mode="plan")
+            finally:
+                app.stream_llm_turn = orig
+            assert seen_tools and "write_file" not in seen_tools[0] and "run_command" not in seen_tools[0], seen_tools
+            assert "delegate_task" not in seen_tools[0], seen_tools
+            assert not os.path.exists(os.path.join(repo, "pwn.txt")), "plan delegation wrote file!"
+            assert seen_temp and seen_temp[0] == 0.15, seen_temp
+            return "delegation locked + temp 0.15 preserved"
+
+        def t_mcp_env_isolation():
+            secret_k = "MADRIGAL_TEST_SECRET_KEY"
+            os.environ[secret_k] = "super-secret-value"
+            try:
+                env = app._build_minimal_mcp_env({"EXPLICIT_KEY": "allowed"})
+            finally:
+                os.environ.pop(secret_k, None)
+            assert secret_k not in env, "parent secret leaked into MCP env!"
+            assert env.get("EXPLICIT_KEY") == "allowed", env
+            assert "PATH" in env or "Path" in env or any(k.upper() == "PATH" for k in env), env
+            return "parent secrets stripped, explicit env kept"
+
+        def t_checkpoint_journal_undo():
+            sid = "bench_undo_" + str(int(time.time()))
+            cdir = os.path.join(app.CHECKPOINTS_DIR, sid)
+            p1 = os.path.join(repo, "journal_test.txt")
+            p2 = os.path.join(repo, "journal_moved.txt")
+            try:
+                r_create, _ = app.execute_tool("write_file", {"path": p1, "content": "v1"}, repo, sid=sid, mode="agent")
+                assert r_create.startswith("OK:"), r_create
+                r_over, _ = app.execute_tool("write_file", {"path": p1, "content": "v2"}, repo, sid=sid, mode="agent")
+                assert r_over.startswith("OK:"), r_over
+                r_move, _ = app.execute_tool("move_file", {"src": p1, "dst": p2}, repo, sid=sid, mode="agent")
+                assert r_move.startswith("OK:"), r_move
+                r_del, _ = app.execute_tool("delete_file", {"path": p2}, repo, sid=sid, mode="agent")
+                assert r_del.startswith("OK:") and not os.path.exists(p2), r_del
+
+                u1 = app.undo_last_checkpoint(sid)
+                assert u1["ok"] and os.path.isfile(p2) and open(p2).read() == "v2", u1
+                u2 = app.undo_last_checkpoint(sid)
+                assert u2["ok"] and os.path.isfile(p1) and not os.path.exists(p2) and open(p1).read() == "v2", u2
+                u3 = app.undo_last_checkpoint(sid)
+                assert u3["ok"] and os.path.isfile(p1) and open(p1).read() == "v1", u3
+                u4 = app.undo_last_checkpoint(sid)
+                assert u4["ok"] and not os.path.exists(p1), u4
+                return "create/overwrite/move/delete all reversed"
+            finally:
+                shutil.rmtree(cdir, ignore_errors=True)
+
+        def t_context_ttl_and_capabilities():
+            now = time.time()
+            cfg_auto = {"provider": "openrouter", "model": "openrouter/auto", "context_limit_mode": "auto", "model_context_limits": {"openrouter/auto": 200000}}
+            assert app._resolve_context_limit(cfg_auto) == 32768, app._resolve_context_limit(cfg_auto)
+
+            cfg_fresh = {
+                "provider": "openrouter",
+                "model": "test/model-x",
+                "context_limit_mode": "auto",
+                "model_metadata": {
+                    "test/model-x": {"ctx": 96000, "max_output": 12000, "supported_parameters": ["temperature", "top_p", "reasoning"], "ts": now}
+                },
+            }
+            assert app._resolve_context_limit(cfg_fresh) == 96000
+            pl = {"temperature": 0.3, "top_k": 40, "min_p": 0.05, "reasoning_effort": "high"}
+            app._filter_payload_by_capabilities(pl, cfg_fresh)
+            assert "top_k" not in pl and "min_p" not in pl and pl.get("reasoning_effort") == "high", pl
+
+            cfg_stale = {
+                "provider": "openrouter",
+                "model": "test/model-stale",
+                "context_limit_mode": "auto",
+                "model_metadata": {"test/model-stale": {"ctx": 999999, "ts": now - 90000}},
+            }
+            assert app._resolve_context_limit(cfg_stale) == 128000
+            return "auto=32k, TTL expiry & param filter ok"
+
+        def t_terminal_policy_hardening():
+            assert app._command_needs_approval('python -c "import os; os.remove(\'a\')"', "auto_safe") is True
+            assert app._command_needs_approval('node -e "require(\'fs\').rmSync(\'a\')"', "auto_safe") is True
+            assert app._command_needs_approval('powershell -c "Remove-Item a"', "auto_safe") is True
+            assert app._command_needs_approval("pytest -q", "auto_safe") is False
+            assert app._command_needs_approval("git status", "auto_safe") is False
+            return "script wrappers gated, safe cmds allowed"
+
+        def t_ast_alias_refs():
+            with open(os.path.join(repo, "aliased.py"), "w", encoding="utf-8") as f:
+                f.write(
+                    "from math_utils import add_numbers as sum_two\n"
+                    "# add_numbers in comment should be ignored\n"
+                    'LABEL = "add_numbers in string should be ignored"\n'
+                    "result = sum_two(2, 3)\n"
+                )
+            out = app.find_references_in_workspace("add_numbers", repo)
+            assert "aliased.py:4:" in out and "[alias:sum_two]" in out, out
+            assert "aliased.py:2:" not in out and "aliased.py:3:" not in out, out
+            return "alias resolved, comment/string noise skipped"
+
         check("repo_map (AST + TS)", t_repo_map)
         check("find_references (DEF/REF)", t_find_refs)
+        check("find_references AST alias + noise filter", t_ast_alias_refs)
         check("plan_mode guard", t_plan_guard)
+        check("plan_mode delegation + temp authority", t_plan_delegate_guard)
+        check("mcp env isolation", t_mcp_env_isolation)
+        check("checkpoint journal undo (CRUD)", t_checkpoint_journal_undo)
+        check("context TTL + router + capabilities", t_context_ttl_and_capabilities)
+        check("terminal auto_safe hardening", t_terminal_policy_hardening)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
@@ -211,7 +333,12 @@ def run_live_bench():
         msgs = final.get("messages", [])
         tools = [m.get("name") for m in msgs if m.get("role") == "tool"]
         reply = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "assistant" and m.get("content")), "")
-        ok = "math_utils.py" in reply and "service.py" in reply
+        ok = (
+            "find_references" in tools
+            and "math_utils.py" in reply
+            and "service.py" in reply
+            and ("1" in reply and "6" in reply)
+        )
         print(f"  [{'PASS' if ok else 'FAIL'}] live find_references  {dt:.2f}s  tools={tools}")
         print(f"  reply: {reply[:240].replace(chr(10), ' ')}")
         return 0 if ok else 1

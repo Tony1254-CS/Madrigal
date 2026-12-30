@@ -12,6 +12,7 @@
   :root {
     --bg: #0b0c0e;
     --surface: #111215;
+    --popover-bg: #15171c;
     --surface-2: #17191e;
     --surface-3: #1e2128;
     --border: rgba(255, 255, 255, 0.065);
@@ -40,6 +41,7 @@
   html[data-theme="midnight"] {
     --bg: #07080c;
     --surface: #0d1016;
+    --popover-bg: #11151e;
     --surface-2: #131720;
     --surface-3: #1a202c;
     --border: rgba(255, 255, 255, 0.06);
@@ -56,6 +58,7 @@
   html[data-theme="light"] {
     --bg: #f8f8f9;
     --surface: #ffffff;
+    --popover-bg: #ffffff;
     --surface-2: #f1f2f4;
     --surface-3: #e7e9ed;
     --border: rgba(17, 19, 24, 0.08);
@@ -75,6 +78,7 @@
   html[data-theme="glass-dark"] {
     --bg: #0a0b0d;
     --surface: rgba(20, 22, 26, 0.72);
+    --popover-bg: #15171d;
     --surface-2: rgba(29, 32, 38, 0.68);
     --surface-3: rgba(40, 44, 52, 0.72);
     --border: rgba(255, 255, 255, 0.08);
@@ -98,6 +102,7 @@
   html[data-theme="glass-light"] {
     --bg: #f3f4f6;
     --surface: rgba(255, 255, 255, 0.76);
+    --popover-bg: #ffffff;
     --surface-2: rgba(244, 245, 247, 0.76);
     --surface-3: rgba(232, 234, 238, 0.82);
     --border: rgba(15, 23, 42, 0.075);
@@ -130,13 +135,6 @@
       radial-gradient(ellipse 60% 50% at 88% 85%, rgba(14, 165, 233, 0.07), transparent 60%);
   }
   html.fx-glass .composer-card,
-  html.fx-glass .modal,
-  html.fx-glass .slash-menu,
-  html.fx-glass .plus-menu,
-  html.fx-glass .tel-pop,
-  html.fx-glass #personaPopover,
-  html.fx-glass #permPopover,
-  html.fx-glass #folderPopover,
   html.fx-glass .sidebar,
   html.fx-glass .header,
   html.fx-glass .set-card {
@@ -147,19 +145,25 @@
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
   }
   html.fx-glass[data-theme="light"] .composer-card,
-  html.fx-glass[data-theme="light"] .modal,
-  html.fx-glass[data-theme="light"] .slash-menu,
-  html.fx-glass[data-theme="light"] .plus-menu,
-  html.fx-glass[data-theme="light"] .tel-pop,
-  html.fx-glass[data-theme="light"] #personaPopover,
-  html.fx-glass[data-theme="light"] #permPopover,
-  html.fx-glass[data-theme="light"] #folderPopover,
   html.fx-glass[data-theme="light"] .sidebar,
   html.fx-glass[data-theme="light"] .header,
   html.fx-glass[data-theme="light"] .set-card {
     background: rgba(255, 255, 255, 0.68) !important;
     border-color: rgba(0, 0, 0, 0.10) !important;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+  }
+  /* Floating popovers, menus, and modals MUST stay opaque so underlying text never bleeds through */
+  .slash-menu,
+  .plus-menu,
+  .tel-pop,
+  #personaPopover,
+  #permPopover,
+  #folderPopover,
+  .modal,
+  #modalBg .set-shell {
+    background: var(--popover-bg) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
   html:not(.fx-glass) .composer-card,
   html:not(.fx-glass) .modal,
@@ -617,12 +621,12 @@
   /* Composer */
   .composer-outer { padding: 8px 14px 14px; background: var(--bg); position: relative; }
   .slash-menu, .plus-menu {
-    position: absolute; bottom: 100%; background: var(--surface); border: 1px solid var(--border-2);
+    position: absolute; bottom: 100%; background: var(--popover-bg); border: 1px solid var(--border-2);
     border-radius: 10px; padding: 4px; display: none; flex-direction: column;
-    box-shadow: 0 14px 36px rgba(0,0,0,0.65); z-index: 45;
+    box-shadow: 0 16px 44px rgba(0,0,0,0.68); z-index: 95;
   }
-  .slash-menu { left: 14px; right: 14px; max-width: 760px; margin: 0 auto 6px; }
-  .plus-menu { left: 14px; bottom: 54px; min-width: 170px; }
+  .slash-menu { left: 14px; right: 14px; max-width: 760px; max-height: min(360px, 52vh); overflow-y: auto; overscroll-behavior: contain; margin: 0 auto 6px; }
+  .plus-menu { left: 14px; bottom: 54px; min-width: 170px; max-height: min(440px, 65vh); overflow-y: auto; overscroll-behavior: contain; }
   .slash-menu.open, .plus-menu.open { display: flex; }
   .slash-menu .menu-item.sel { background: var(--hover, rgba(255,255,255,0.09)); outline: 1px solid rgba(255,255,255,0.12); }
 
@@ -1694,7 +1698,7 @@
                 </button>
                 <button type="button" class="menu-item" data-perm="auto_safe" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
                   <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;margin-top:2px;"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 10-4.6-.3-8-5-8-10V6l8-4z"/></svg>
-                  <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Auto</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Run safe commands; ask before risky ones.</small></span>
+                  <span style="flex:1;min-width:0;text-align:left;"><strong style="display:block;font-size:12.5px;font-weight:500;">Auto</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Heuristic filter (not a sandbox): runs common safe commands; asks on risky or scripted ops.</small></span>
                   <span data-perm-chk="auto_safe" style="font-size:12px;color:var(--text);"></span>
                 </button>
                 <button type="button" class="menu-item" data-perm="turbo" style="padding:8px 10px;border-radius:8px;align-items:flex-start;gap:10px;">
@@ -2967,13 +2971,14 @@
     $("bpanel").classList.add("open"); syncResizers();
     $("bUrlInput").value = bs.url || "";
     $("bTitle").textContent = bs.title || bs.url || "";
-    if (bLiveMode || _isLocalUrl(bs.url)) {
-      setBrowserLiveMode(true, bs.url);
-    } else if (bs.image_url) {
+    if (bs.image_url && !bLiveMode) {
+      // Show live Playwright action frames so every agent open/click/type/scroll is visible in real time
       if ($("bFrame")) $("bFrame").style.display = "none";
       $("bEmpty").style.display = "none";
       $("bImg").style.display = "block";
       $("bImg").src = bs.image_url + "?t=" + Math.floor(bs.updated_at * 1000);
+    } else if (bLiveMode || _isLocalUrl(bs.url)) {
+      setBrowserLiveMode(true, bs.url);
     }
   }
   async function browserCmd(payload) {

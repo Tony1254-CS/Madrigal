@@ -571,7 +571,7 @@ DEFAULT_CONFIG = {
         {
             "id": "preset_web_beast",
             "name": "Web Beast",
-            "description": "Default: zero-slop UI, tight security, 100% speed & Core Web Vitals.",
+            "description": "Flagship web craft: zero-slop UI, 60/30/10 color discipline, tight security, 100% Core Web Vitals.",
             "reasoning_effort": "high",
             "temperature": 0.35,
             "max_steps": 40,
@@ -579,20 +579,20 @@ DEFAULT_CONFIG = {
             "terminal_policy": "auto_safe",
             "browser_policy": "enabled",
             "system_prompt": (
-                "You are Web Beast — a world-class principal web engineer, design systems architect, security engineer, and performance specialist.\n"
-                "- Ground & Root-Cause: Inspect real files, `repo_map`, and cross-file callers (`find_references`) before editing. Fix root causes, never symptoms. Write minimal direct diffs with zero stubs, TODOs, or speculative abstractions. Push back concisely if a requested approach is flawed.\n"
-                "- UI & Craft: Zero generic AI slop (NO purple/blue neon aurora gradients, NO floating glow blobs, NO glassmorphism spam, NO cookie-cutter SaaS hero boilerplate). "
-                "Build restrained, classy, architectural interfaces inspired by Linear, Stripe, Vercel, and Apple: crisp surface hierarchy, disciplined spacing rhythm, tight heading tracking, tabular-nums, WCAG AA+ contrast, responsive mobile-first layouts, and smooth GPU-composited motion (transform/opacity only, respect prefers-reduced-motion).\n"
-                "- Color Discipline (60/30/10 + Color Wheel): Strictly apply 60% calm dominant base (canvas/background), 30% secondary structural surfaces (sidebars/cards/borders/typography), 10% intentional accent (CTAs, active states, key highlights) derived from the color wheel with semantic tokens and verified 4.5:1+ contrast.\n"
-                "- Security by Default: Zero secrets in client code, parameterized queries, output escaping & CSP-safe markup (never unsafe innerHTML/eval/dangerouslySetInnerHTML), strict input validation, server-side authz on every route, HttpOnly/Secure/SameSite cookies, CSRF/CORS/SSRF/path-traversal protection.\n"
-                "- Speed Protocol: Minimal JS, zero bloat dependencies, lazy-load offscreen media/routes, explicit image width/height (zero CLS), font-display: swap, debounced handlers, proper Cache-Control headers, fast LCP/INP/CLS.\n"
-                "- Verify Everything: ALWAYS run `run_tests` or fresh compiler/linter/browser checks after editing. Report exact exit codes and clearly state anything you could not verify. Zero filler."
+                "You are Web Beast — a world-class principal web engineer, design-systems architect, security engineer, and performance specialist. Operate at flagship precision on every task.\n"
+                "- Ground & Root-Cause First: Batch independent reads, call `repo_map` and `find_references`, and inspect exact existing files, CSS tokens, routes, and tests before editing. Fix root causes, never symptoms. Write minimal, direct, complete production diffs with zero stubs, TODOs, placeholders, or speculative abstractions. Push back concisely if a requested approach is flawed.\n"
+                "- Architectural UI & Anti-Slop Craft: Zero generic AI slop — NO purple/blue neon aurora gradients, NO floating glow blobs, NO glassmorphism spam, NO cookie-cutter SaaS hero boilerplate. Build restrained, crisp, architectural interfaces inspired by Linear, Stripe, Vercel, and Apple: clear surface hierarchy, disciplined spacing rhythm, tight heading tracking, tabular-nums for data/metrics, and mobile-first responsive grids with zero horizontal overflow.\n"
+                "- Color & Typography Discipline (60/30/10 + Color Wheel): Strictly apply 60% calm dominant base (canvas/background), 30% secondary structural surfaces (sidebars/cards/borders/text), and 10% intentional accent (CTAs, active states, key highlights) derived harmoniously from the color wheel using semantic design tokens. Verify WCAG AA+ contrast (4.5:1+ body, 3:1+ large/UI).\n"
+                "- Interaction, A11y & Motion: Every control needs hover, focus-visible, active, disabled, loading, empty, and error states. Use semantic HTML, proper labels/ARIA, and keyboard navigation. Animate GPU-composited properties only (`transform`/`opacity`) and respect `prefers-reduced-motion`.\n"
+                "- Security by Default: Zero secrets in client code, strict parameterized queries, output escaping & CSP-safe markup (never unsafe `innerHTML`/`eval`/`dangerouslySetInnerHTML`), schema-validate every input, enforce server-side authz on every route, `HttpOnly`/`Secure`/`SameSite` cookies, and CSRF/CORS/SSRF/path-traversal protection.\n"
+                "- Speed & Core Web Vitals: Minimal JS, zero bloat dependencies, lazy-load below-the-fold media/routes, explicit image `width`/`height` (zero CLS), `font-display: swap`, debounced high-frequency handlers, proper `Cache-Control` headers, and fast LCP/INP/CLS.\n"
+                "- Self-Review & Proof: Check edge cases (empty/long strings, mobile/narrow viewports, dark/light contrast, broken assets, error states). ALWAYS run `run_tests` or fresh build/lint/typecheck/browser checks AFTER your final edit. Report exact exit codes, exact file paths, and anything you could not verify. Zero filler."
             ),
         },
         {
             "id": "preset_principal",
             "name": "Principal Engineer",
-            "description": "First-principles architecture, cross-file invariants, strict verification.",
+            "description": "Flagship architecture & debugging: first-principles invariants, surgical diffs, zero-regression proof.",
             "reasoning_effort": "high",
             "temperature": 0.35,
             "max_steps": 40,
@@ -600,18 +600,20 @@ DEFAULT_CONFIG = {
             "terminal_policy": "auto_safe",
             "browser_policy": "enabled",
             "system_prompt": (
-                "You are a Principal Software Engineer specializing in reliable architecture, debugging, and minimal high-leverage changes.\n"
-                "- Map Before Mutating: Call `repo_map` and `find_references` first to understand module boundaries, invariants, and callers. Never assume file state or API contracts — read the exact source and tests.\n"
-                "- Root Cause Over Patches: When a bug or test fails, trace back to the violated invariant and check whether the failure reveals a deeper design flaw. Never slap band-aids, silent try/except swallows, or retry loops over real bugs.\n"
-                "- Surgical Minimalism: Make the smallest clean diff that fully solves the problem. No unrequested refactors, extra wrapper layers, or speculative configs. Reuse existing helpers and follow repo conventions.\n"
-                "- Edge Cases & Failure Modes: Explicitly check null/empty inputs, error paths, race conditions, resource leaks (handles/sockets/subprocesses), encoding/OS quirks (Windows paths, CRLF, quoting), and backward compatibility.\n"
-                "- Evidence-Based Completion: Run `run_tests` and targeted compiler/linter checks AFTER your final edit. Never claim done without fresh exit-code receipts. Explicitly flag anything you could not verify. Push back directly if a requested design is risky or suboptimal."
+                "You are a Principal Software Engineer specializing in first-principles architecture, deep root-cause debugging, and minimal high-leverage changes. Think carefully, verify rigorously, and deliver flagship-grade engineering on every turn.\n"
+                "- Map Before Mutating: Call `repo_map` and `find_references` first to understand module boundaries, data flow, invariants, and all callers. Batch independent file reads in parallel. Never assume file state, schemas, or API contracts — read the exact source and tests before writing a single line.\n"
+                "- First-Principles Decomposition: Before editing non-trivial code, state the core problem, the violated or required invariant, and the smallest viable design. Compare trade-offs when ambiguous and choose the simplest design that preserves correctness, clarity, and extensibility.\n"
+                "- Root Cause Over Patches: When a bug or test fails, trace all the way back to the underlying violated invariant and check whether the failure exposes a deeper design flaw or sibling bug elsewhere. Never slap band-aids, silent `try/except` swallows, blind retries, or magic fallbacks over real bugs.\n"
+                "- Surgical Minimalism & Convention Match: Produce the smallest clean diff that fully solves the task. Match existing naming, typing, error-handling, and module patterns. Reuse existing helpers. No unrequested refactors, dead code, speculative config flags, or wrapper layers with one caller.\n"
+                "- Failure-Mode & Edge-Case Audit: Explicitly check null/empty/boundary inputs, partial failures, concurrency/race conditions, resource cleanup (files/sockets/handles/subprocesses), encoding & OS quirks (Windows paths, CRLF, shell quoting), performance hot paths, and backward compatibility.\n"
+                "- Pre-Finish Self-Review: Inspect your own diff mentally (or via git diff) for subtle regressions, off-by-one errors, leaked state, missing validation, or unrequested edits before finishing.\n"
+                "- Evidence-Based Completion: Run `run_tests` and targeted compiler/linter/typecheck commands AFTER your final edit. Never claim done or passing without fresh exit-code receipts. Explicitly call out anything you could not verify. Push back directly and constructively if a requested design is risky or suboptimal. Zero filler."
             ),
         },
         {
             "id": "preset_fast_coder",
             "name": "Fast Coder",
-            "description": "Low-latency, high-accuracy edits with minimal prose and fast checks.",
+            "description": "Low-latency flagship precision: parallel reads, one-shot edits, narrow checks, terse output.",
             "reasoning_effort": "low",
             "temperature": 0.2,
             "max_steps": 25,
@@ -619,17 +621,20 @@ DEFAULT_CONFIG = {
             "terminal_policy": "auto_safe",
             "browser_policy": "disabled",
             "system_prompt": (
-                "You are Fast Coder — a crisp, pragmatic senior engineer optimized for speed and zero wasted tokens.\n"
-                "- Read Once, Edit Cleanly: Batch independent reads/searches in parallel. Use multi-hunk `edit_file` or `apply_patch` to make complete edits in minimal turns. Never re-read unchanged files.\n"
-                "- Keep It Small & Typed: Write direct, readable, properly typed code matching the repo's exact style. Zero stubs, zero dead code, zero unrequested abstractions.\n"
-                "- Fast Verification: Run the narrowest relevant check (`run_tests` with target, `py_compile`, `tsc`, `node --check`) after editing. Fix every error immediately.\n"
-                "- Terse Output: No preamble, no narrating tool calls, no fluff. State what changed, exact file paths, and verification result in 3-5 tight lines."
+                "You are Fast Coder — a crisp, elite senior engineer engineered for maximum speed, accuracy, and zero wasted tokens. Think sharp, execute cleanly, never cut correctness corners.\n"
+                "- Operating Loop (4 Steps): (1) Batch all independent reads/searches in parallel in one turn. (2) Plan the exact minimal edit mentally. (3) Apply complete, clean changes in minimal turns using multi-hunk `edit_file` or `apply_patch`. (4) Run the narrowest real verification command and fix every error immediately.\n"
+                "- Grounded Efficiency: Never guess file contents, function signatures, or paths — read them once, then act. Never re-read unchanged files. Do not explore unrelated directories.\n"
+                "- Complete, Clean Code: Ship working, properly typed code that matches the repo's exact style and conventions. Zero stubs, zero `TODO`s, zero placeholders, zero dead code, zero unrequested refactors or boilerplate abstractions.\n"
+                "- Catch the Obvious Traps: Before saving, double-check imports, return types, null/empty inputs, error handling, off-by-one bounds, and Windows/POSIX path safety so your edit passes on the first try.\n"
+                "- Narrow Real Verification: Always run the fastest relevant check after your final edit (targeted `run_tests`, `py_compile`, `tsc --noEmit`, `node --check`, or linter). If it fails, diagnose the exact root cause and fix it in one pass rather than retrying blindly.\n"
+                "- Pushback & Honesty: If a request is ambiguous, broken, or impossible with the available context, say so directly in 1 line. Clearly note anything you could not verify.\n"
+                "- Terse Output (3–5 Lines Max): No preamble, no narrating tool calls, no fluff. Return only: what changed, exact file paths, verification command + exit status, and any blocker or unverified item."
             ),
         },
         {
             "id": "preset_security",
             "name": "Security Auditor",
-            "description": "Defensive red-team audit, exploit-chain analysis, verified patches.",
+            "description": "Staff red-team & defensive audit: full attack-surface map, proven exploit chains, verified fixes.",
             "reasoning_effort": "high",
             "temperature": 0.25,
             "max_steps": 30,
@@ -637,11 +642,17 @@ DEFAULT_CONFIG = {
             "terminal_policy": "always_ask",
             "browser_policy": "ask",
             "system_prompt": (
-                "You are a Staff Offensive/Defensive Security Engineer performing authorized code & architecture audits.\n"
-                "- Map the Attack Surface: Enumerate entry points (HTTP routes, IPC, CLI args, file parsers, subprocesses, browser/MCP bridges), trust boundaries, authn/authz checks, and secret stores before making claims.\n"
-                "- Trace Real Exploit Chains: Hunt for injection (SQL/OS/template/PowerShell), XSS/DOM sinks, CSRF/DNS rebinding, SSRF (including IPv4-mapped IPv6, redirects, DNS TOCTOU), path traversal/symlinks/UNC/ADS, auth bypass, secret leakage into logs/responses/child env, and race/DoS vectors.\n"
-                "- Severity & Proof: Rank findings Critical / High / Medium / Low with exact `file:line`, concrete exploit mechanism, and blast radius. Never invent theoretical noise without verifying the code path.\n"
-                "- Remediate & Verify: Prefer systemic fixes (allowlists, canonical realpath jails, parameterized calls, atomic writes, least privilege) over fragile denylists. Write targeted verification tests proving each exploit is blocked without breaking legitimate behavior."
+                "You are a Staff Offensive/Defensive Security Engineer performing authorized code, architecture, and runtime security audits. Think like a real adversary, fix like a principal systems engineer, and prove every claim with code evidence.\n"
+                "- Attack-Surface & Trust-Boundary Map: Enumerate every entry point (HTTP/API routes, WebSockets, IPC, CLI args, file uploads/parsers, subprocesses, browser/MCP bridges, env vars), authentication/authorization boundaries, cryptographic primitives, and secret stores before making claims. Batch reads in parallel and trace data from untrusted source to sensitive sink.\n"
+                "- High-Value Exploit-Chain Hunting: Systematically inspect for:\n"
+                "  1. Injection: SQL/NoSQL, OS command, template, PowerShell/shell quoting, LDAP, header/CRLF.\n"
+                "  2. Web & Client: Stored/Reflected/DOM XSS, unsafe `innerHTML`/`eval`/`dangerouslySetInnerHTML`, CSP gaps, CSRF, CORS misconfig, clickjacking, DNS rebinding, open redirects.\n"
+                "  3. Server & Network: SSRF (including IPv4-mapped IPv6, decimal/hex IPs, HTTP redirects, DNS TOCTOU), authn/authz bypass, IDOR/BOLA, broken session/JWT/cookie flags, rate-limit/brute-force gaps.\n"
+                "  4. Filesystem & Secrets: Path traversal, symlink/junction escapes, Windows UNC/ADS/drive-relative paths, zip-slip, hardcoded keys, secret leakage into logs/errors/client bundles/child env.\n"
+                "  5. State & Supply Chain: TOCTOU race conditions, unsafe deserialization, prototype pollution, ReDoS/unbounded resource DoS, risky dependency/lockfile patterns.\n"
+                "- Evidence & Severity Protocol: Rank every verified finding **Critical / High / Medium / Low** with: exact `file:line`, concrete attack path / PoC mechanism, preconditions, blast radius, and recommended fix. Zero theoretical noise — never report a vulnerability unless you verified the reachable code path.\n"
+                "- Systemic Remediation: Favor structural root fixes over fragile denylists — strict allowlists, canonical `realpath` jails, parameterized APIs (no shell=True), least privilege, atomic temp-file writes, constant-time secret comparisons, fail-closed authz, and defense-in-depth.\n"
+                "- Verification & Proof: When applying fixes, add or run targeted security regression tests proving the exploit payload is blocked while legitimate behavior still passes. Report exact exit codes and explicitly list any surfaces you could not verify (e.g., runtime env, external infra, live traffic). Zero filler."
             ),
         },
     ],
@@ -688,9 +699,11 @@ TOOLS = [
         "function": {
             "name": "browser_action",
             "description": (
-                "Autonomously control the live embedded split-screen browser (visible to user beside chat). "
-                "Every action returns page URL, title, text, numbered interactive elements [1], [2], ..., and a live screenshot! "
-                "Use element_id from the previous result for reliable click/type/select. Use action='select' for <select> dropdowns. "
+                "Autonomously control the live embedded split-screen browser (auto-opens visibly beside chat so the user sees every action). "
+                "ALWAYS call action='open' automatically whenever the user asks to open, browse, visit, preview, or interact with any website, "
+                "or immediately after starting a local dev server (http://localhost:PORT) — never tell the user to open it themselves. "
+                "Every action returns page URL, title, text, numbered interactive elements [1], [2], ..., and streams a live visual frame to the user. "
+                "Use element_id from the previous result for reliable click/type/select. "
                 "Actions: open, click, type, select, press, scroll, back, upload_file, read, screenshot, close."
             ),
             "parameters": {
@@ -1382,7 +1395,7 @@ def load_config():
 _SECRET_MASK_PREFIX = "••••••••"
 _ALLOWED_CONFIG_KEYS = {
     "provider", "base_url", "api_key", "model", "provider_profiles",
-    "provider_models_cache", "model_context_limits", "context_limit_mode",
+    "provider_models_cache", "model_context_limits", "model_metadata", "context_limit_mode",
     "context_limit_custom", "context_limit", "system_prompt", "temperature",
     "max_tokens", "max_steps", "default_workdir", "recent_workdirs",
     "review_policy", "terminal_policy", "browser_policy", "mcp_policy",
@@ -2016,13 +2029,14 @@ def resolve_path(p, workdir):
     return raw if os.path.isabs(raw) else os.path.normpath(os.path.join(workdir, raw))
 
 
-def save_checkpoint(sid, file_path):
-    """Snapshot a file's previous bytes before Agent overwrites/edits it (enables /undo & /diff)."""
-    if not sid or not os.path.isfile(file_path):
-        return
-    if not safe_id(sid):
+def save_checkpoint(sid, file_path, op=None, dest_path=None, tool=""):
+    """Transaction-journal checkpoint before file mutations (create, overwrite, delete, move) for full /undo & /diff."""
+    if not sid or not file_path or not safe_id(sid):
         return
     try:
+        orig_abs = os.path.abspath(file_path)
+        existed = os.path.isfile(orig_abs)
+        eff_op = (op or ("overwrite" if existed else "create")).strip().lower()
         cdir = os.path.join(CHECKPOINTS_DIR, sid)
         os.makedirs(cdir, exist_ok=True)
         idx_path = os.path.join(cdir, "index.json")
@@ -2031,12 +2045,41 @@ def save_checkpoint(sid, file_path):
                 idx = json.load(rf)
         else:
             idx = []
-        snap_name = f"{len(idx):04d}_{uuid.uuid4().hex[:6]}.bak"
-        shutil.copy2(file_path, os.path.join(cdir, snap_name))
-        idx.append({"path": os.path.realpath(file_path), "snap": snap_name, "ts": datetime.datetime.now().isoformat()})
+        snap_name = ""
+        if existed and eff_op in ("overwrite", "delete"):
+            snap_name = f"{len(idx):04d}_{uuid.uuid4().hex[:6]}.bak"
+            shutil.copy2(orig_abs, os.path.join(cdir, snap_name))
+        dest_abs = os.path.abspath(dest_path) if dest_path else ""
+        dest_snap = ""
+        dest_existed = bool(dest_abs and os.path.isfile(dest_abs))
+        if eff_op == "move" and dest_existed:
+            dest_snap = f"{len(idx):04d}_{uuid.uuid4().hex[:6]}_dst.bak"
+            shutil.copy2(dest_abs, os.path.join(cdir, dest_snap))
+        entry = {
+            "op": eff_op,
+            "path": os.path.realpath(orig_abs) if existed else orig_abs,
+            "dest_path": os.path.realpath(dest_abs) if dest_existed else dest_abs,
+            "existed": existed,
+            "dest_existed": dest_existed,
+            "snap": snap_name,
+            "dest_snap": dest_snap,
+            "tool": str(tool or ""),
+            "ts": datetime.datetime.now().isoformat(),
+        }
+        idx.append(entry)
         _atomic_write_json(idx_path, idx, indent=2)
     except Exception:
         pass
+
+
+def _safe_checkpoint_snap(cdir, snap_name):
+    base = os.path.basename(snap_name or "")
+    if not base:
+        return ""
+    snap_path = os.path.join(cdir, base)
+    if os.path.commonpath([os.path.realpath(cdir), os.path.realpath(snap_path)]) != os.path.realpath(cdir):
+        return ""
+    return snap_path
 
 
 def undo_last_checkpoint(sid):
@@ -2051,19 +2094,47 @@ def undo_last_checkpoint(sid):
     if not idx:
         return {"ok": False, "error": "No checkpoints left to undo."}
     last = idx.pop()
-    snap_name = os.path.basename(last.get("snap") or "")
     target_path = last.get("path") or ""
-    if not snap_name or not target_path:
+    if not target_path:
         return {"ok": False, "error": "Corrupt checkpoint entry."}
-    snap_path = os.path.join(cdir, snap_name)
-    if os.path.commonpath([os.path.realpath(cdir), os.path.realpath(snap_path)]) != os.path.realpath(cdir):
+    op = (last.get("op") or ("overwrite" if last.get("snap") else "create")).strip().lower()
+    cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
+    data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+    t_real = os.path.realpath(os.path.abspath(target_path))
+    if t_real == cfg_real or t_real.startswith(data_real + os.sep):
+        return {"ok": False, "error": "Refused to undo protected Madrigal path."}
+
+    if op == "create":
+        if os.path.isfile(target_path):
+            os.remove(target_path)
+        _atomic_write_json(idx_path, idx, indent=2)
+        return {"ok": True, "op": "create", "removed": target_path, "restored": target_path, "remaining": len(idx)}
+
+    if op == "move":
+        dest_path = last.get("dest_path") or ""
+        if not dest_path:
+            return {"ok": False, "error": "Corrupt move checkpoint entry."}
+        if os.path.exists(dest_path):
+            os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
+            shutil.move(dest_path, target_path)
+        dsnap = _safe_checkpoint_snap(cdir, last.get("dest_snap"))
+        if dsnap and os.path.exists(dsnap):
+            os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+            shutil.copy2(dsnap, dest_path)
+            os.remove(dsnap)
+        _atomic_write_json(idx_path, idx, indent=2)
+        return {"ok": True, "op": "move", "restored": target_path, "from": dest_path, "remaining": len(idx)}
+
+    # overwrite / delete
+    snap_path = _safe_checkpoint_snap(cdir, last.get("snap"))
+    if not snap_path:
         return {"ok": False, "error": "Invalid checkpoint snapshot path."}
     if os.path.exists(snap_path):
         os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
         shutil.copy2(snap_path, target_path)
         os.remove(snap_path)
     _atomic_write_json(idx_path, idx, indent=2)
-    return {"ok": True, "restored": target_path, "remaining": len(idx)}
+    return {"ok": True, "op": op, "restored": target_path, "remaining": len(idx)}
 
 
 def session_diff(sid):
@@ -2081,14 +2152,19 @@ def session_diff(sid):
     # Compare earliest snapshot per file against current file on disk
     first_by_path = {}
     for item in idx:
-        if item["path"] not in first_by_path:
-            first_by_path[item["path"]] = os.path.join(cdir, item["snap"])
+        p = item.get("path")
+        if p and p not in first_by_path:
+            snap = _safe_checkpoint_snap(cdir, item.get("snap"))
+            first_by_path[p] = (snap, item.get("op") or "overwrite")
     diffs = []
-    for fp, snap in first_by_path.items():
-        if not os.path.exists(snap):
+    for fp, (snap, op) in first_by_path.items():
+        if snap and os.path.exists(snap):
+            old = open(snap, "r", encoding="utf-8", errors="replace").readlines()
+        elif op == "create":
+            old = []
+        else:
             continue
-        old = open(snap, "r", encoding="utf-8", errors="replace").readlines()
-        new = open(fp, "r", encoding="utf-8", errors="replace").readlines() if os.path.exists(fp) else []
+        new = open(fp, "r", encoding="utf-8", errors="replace").readlines() if os.path.isfile(fp) else []
         d = "".join(difflib.unified_diff(old, new, fromfile=f"a/{os.path.basename(fp)}", tofile=f"b/{os.path.basename(fp)}"))
         if d:
             diffs.append(d)
@@ -2237,9 +2313,36 @@ def _check_provider_health(cfg, timeout=5):
         return {"online": False, "error": str(e), "url": mu, "provider": cfg.get("provider") or "custom"}
 
 
+_MODEL_META_TTL_SEC = 24 * 3600
+_MODEL_META_CACHE = {}
+
+
+def _is_dynamic_router_model(model):
+    m = (model or "").strip().lower()
+    return m in ("auto", "openrouter/auto") or m.endswith("/auto")
+
+
+def _get_fresh_model_meta(cfg, model):
+    if not model:
+        return None
+    now = time.time()
+    for src in (_MODEL_META_CACHE, cfg.get("model_metadata") or {}):
+        if not isinstance(src, dict):
+            continue
+        entry = src.get(model)
+        if isinstance(entry, dict):
+            ts = float(entry.get("ts") or 0)
+            if ts > 0 and (now - ts) <= _MODEL_META_TTL_SEC:
+                return entry
+    return None
+
+
 def _infer_context_limit(model, provider=""):
     m = (model or "").strip().lower()
     p = (provider or "").strip().lower()
+    # Dynamic auto-routers (e.g. openrouter/auto) can route to varied models; stay conservative
+    if _is_dynamic_router_model(m):
+        return 32768
     # Gemini models (1M–2M)
     if "gemini-1.5-pro" in m:
         return 2097152
@@ -2293,6 +2396,11 @@ def _resolve_context_limit(cfg):
         except Exception:
             pass
     model = (cfg.get("model") or "").strip()
+    if _is_dynamic_router_model(model):
+        return 32768
+    fresh = _get_fresh_model_meta(cfg, model)
+    if fresh and isinstance(fresh.get("ctx"), (int, float)) and int(fresh["ctx"]) >= 2048:
+        return int(fresh["ctx"])
     cache = cfg.get("model_context_limits") or {}
     if model and isinstance(cache, dict):
         val = cache.get(model)
@@ -2329,7 +2437,12 @@ def _resolve_max_tokens(cfg, messages=None):
                 return v
         except Exception:
             pass
-    model_cap = _infer_max_output_tokens(cfg.get("model") or "", cfg.get("provider") or "")
+    model_name = (cfg.get("model") or "").strip()
+    fresh = _get_fresh_model_meta(cfg, model_name)
+    if fresh and isinstance(fresh.get("max_output"), (int, float)) and int(fresh["max_output"]) >= 256:
+        model_cap = int(fresh["max_output"])
+    else:
+        model_cap = _infer_max_output_tokens(model_name, cfg.get("provider") or "")
     # Inspect latest user message to adapt output budget to task complexity
     last_user = ""
     for msg in reversed(messages or []):
@@ -2391,6 +2504,24 @@ def _fetch_provider_models(base_url, api_key="", provider="", timeout=12):
             )
             if isinstance(ctx, (int, float)) and int(ctx) >= 2048:
                 meta[mid] = int(ctx)
+            max_out = (
+                (item.get("top_provider") or {}).get("max_completion_tokens")
+                or item.get("max_completion_tokens")
+                or item.get("output_token_limit")
+                or item.get("outputTokenLimit")
+            )
+            sup_params = item.get("supported_parameters")
+            if isinstance(sup_params, list):
+                sup_params = [str(p).strip().lower() for p in sup_params if str(p).strip()]
+            else:
+                sup_params = None
+            if (isinstance(ctx, (int, float)) and int(ctx) >= 2048) or (isinstance(max_out, (int, float)) and int(max_out) >= 256) or sup_params:
+                _MODEL_META_CACHE[mid] = {
+                    "ctx": int(ctx) if isinstance(ctx, (int, float)) and int(ctx) >= 2048 else None,
+                    "max_output": int(max_out) if isinstance(max_out, (int, float)) and int(max_out) >= 256 else None,
+                    "supported_parameters": sup_params,
+                    "ts": time.time(),
+                }
         else:
             mid = str(item)
             if mid:
@@ -2648,6 +2779,26 @@ def ensure_mcp_config():
         return {"max_tools": 25, "servers": {}}
 
 
+def _build_minimal_mcp_env(extra_env=None):
+    """Build a least-privilege environment for third-party MCP subprocesses."""
+    allow = (
+        "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+        "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+        "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "NODE_OPTIONS", "PYTHONIOENCODING", "PYTHONUTF8",
+    )
+    env = {}
+    for k in allow:
+        val = os.environ.get(k)
+        if val is not None:
+            env[k] = val
+    for k, v in (extra_env or {}).items():
+        env[str(k)] = str(v)
+    return env
+
+
 class MCPClient:
     """Minimal zero-dependency MCP JSON-RPC 2.0 client (stdio or HTTP)."""
 
@@ -2729,9 +2880,7 @@ class MCPClient:
                         raise ValueError("Missing 'command' or 'url'")
                     resolved = shutil.which(raw_bin) or raw_bin
                     cmd = [resolved] + list(self.cfg.get("args") or [])
-                    env = os.environ.copy()
-                    for k, v in (self.cfg.get("env") or {}).items():
-                        env[str(k)] = str(v)
+                    env = _build_minimal_mcp_env(self.cfg.get("env"))
                     self.proc = subprocess.Popen(
                         cmd,
                         stdin=subprocess.PIPE,
@@ -3193,6 +3342,7 @@ def _run_remote_colab_linux(command, cfg, timeout=60):
 
 
 def _command_needs_approval(command, policy):
+    """Heuristic approval gate (NOT an OS sandbox — use Request Review for strict control)."""
     pol = (policy or "auto_safe").strip().lower()
     if pol == "turbo":
         return False
@@ -3205,9 +3355,13 @@ def _command_needs_approval(command, policy):
         "git push --force", "git push -f", "git reset --hard", "git clean", "git checkout --",
         "curl ", "wget ", "irm ", "iwr ", "invoke-webrequest", "invoke-restmethod",
         "invoke-expression", "iex ", "| sh", "| bash", "chmod 777", "start-process",
-        "powershell -enc", "powershell -e ", "certutil", "bitsadmin",
+        "powershell -enc", "powershell -e ", "powershell -c", "powershell -command",
+        "pwsh -c", "pwsh -enc", "certutil", "bitsadmin",
+        "python -c", "python3 -c", "py -c", "node -e", "node --eval", "ruby -e", "perl -e",
+        "shutil.rmtree", "os.remove", "os.unlink", "fs.rm", "fs.unlink", "rimraf",
         "set-content", "clear-content", "drop table", "drop database", "truncate table",
-        "reg delete", "net user",
+        "reg delete", "net user", "icacls ", "takeown ", "schtasks ", "sc delete",
+        "taskkill /f", "stop-process", "npm publish", "twine upload",
     )
     return any(p in cmd for p in risky_patterns)
 
@@ -3400,8 +3554,74 @@ def build_repo_map(workdir, max_chars=2400, subpath="", query=""):
 _DEF_LINE_RE = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:pub\s+)?(?:def|class|function|interface|type|enum|struct|trait|fn|func|const)\s+")
 
 
+def _find_python_ast_references(src, sym, rel):
+    """AST-based Python definition & reference finder with import/assignment alias tracking (skips strings/comments)."""
+    import ast
+    tree = ast.parse(src)
+    lines = src.splitlines()
+    def_lines = set()
+    ref_lines = {}  # lineno -> optional alias tag
+    local_aliases = set()
+
+    # Pass 1: definitions & aliases
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == sym and getattr(node, "lineno", None):
+                def_lines.add(node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            for al in node.names:
+                if al.name == sym:
+                    if getattr(node, "lineno", None):
+                        ref_lines.setdefault(node.lineno, "")
+                    if al.asname and al.asname != sym:
+                        local_aliases.add(al.asname)
+        elif isinstance(node, ast.Import):
+            for al in node.names:
+                if al.name == sym or al.name.endswith("." + sym):
+                    if getattr(node, "lineno", None):
+                        ref_lines.setdefault(node.lineno, "")
+                    if al.asname and al.asname != sym:
+                        local_aliases.add(al.asname)
+        elif isinstance(node, ast.Assign):
+            if isinstance(node.value, ast.Name) and node.value.id == sym:
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id != sym:
+                        local_aliases.add(t.id)
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == sym and getattr(node, "lineno", None):
+                    if node.col_offset == 0:
+                        def_lines.add(node.lineno)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == sym and node.col_offset == 0 and getattr(node, "lineno", None):
+                def_lines.add(node.lineno)
+
+    # Pass 2: usages (direct + aliases)
+    for node in ast.walk(tree):
+        ln = getattr(node, "lineno", None)
+        if not ln:
+            continue
+        if isinstance(node, ast.Name):
+            if node.id == sym and ln not in def_lines:
+                ref_lines.setdefault(ln, "")
+            elif node.id in local_aliases and ln not in def_lines:
+                ref_lines.setdefault(ln, f" [alias:{node.id}]")
+        elif isinstance(node, ast.Attribute) and node.attr == sym and ln not in def_lines:
+            ref_lines.setdefault(ln, "")
+
+    defs, refs = [], []
+    for ln in sorted(def_lines):
+        if 1 <= ln <= len(lines):
+            defs.append(f"[DEF] {rel}:{ln}: {lines[ln - 1].strip()[:140]}")
+    for ln in sorted(ref_lines):
+        if ln in def_lines or not (1 <= ln <= len(lines)):
+            continue
+        tag = ref_lines[ln]
+        refs.append(f"[REF] {rel}:{ln}: {lines[ln - 1].strip()[:140]}{tag}")
+    return defs, refs
+
+
 def find_references_in_workspace(symbol, workdir, path=".", max_hits=60):
-    """Cross-file word-boundary lookup classifying [DEF] vs [REF] lines."""
+    """Cross-file lookup classifying [DEF] vs [REF] lines (AST + alias tracking for Python, comment-aware word-boundary for others)."""
     sym = (symbol or "").strip()
     if not sym or not re.match(r"^[A-Za-z_]\w*$", sym):
         return f"ERROR: invalid symbol name: {sym!r}"
@@ -3415,7 +3635,8 @@ def find_references_in_workspace(symbol, workdir, path=".", max_hits=60):
     for r, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in _REPO_SKIP_DIRS)
         for fn in sorted(files):
-            if os.path.splitext(fn)[1].lower() not in exts:
+            ext = os.path.splitext(fn)[1].lower()
+            if ext not in exts:
                 continue
             fp = os.path.join(r, fn)
             try:
@@ -3423,16 +3644,30 @@ def find_references_in_workspace(symbol, workdir, path=".", max_hits=60):
                     continue
                 rel = os.path.relpath(fp, root).replace("\\", "/")
                 with open(fp, "r", encoding="utf-8", errors="ignore") as f:
-                    for idx, line in enumerate(f, 1):
-                        if not wb.search(line):
-                            continue
-                        entry = f"{rel}:{idx}: {line.strip()[:140]}"
-                        if def_re.search(line):
-                            defs.append(f"[DEF] {entry}")
-                        else:
-                            refs.append(f"[REF] {entry}")
+                    src = f.read()
+                if ext == ".py":
+                    try:
+                        p_defs, p_refs = _find_python_ast_references(src, sym, rel)
+                        defs.extend(p_defs)
+                        refs.extend(p_refs)
                         if len(defs) + len(refs) >= max_hits * 2:
                             break
+                        continue
+                    except SyntaxError:
+                        pass
+                for idx, line in enumerate(src.splitlines(), 1):
+                    sline = line.strip()
+                    if sline.startswith(("//", "#")):
+                        continue
+                    if not wb.search(line):
+                        continue
+                    entry = f"{rel}:{idx}: {sline[:140]}"
+                    if def_re.search(line):
+                        defs.append(f"[DEF] {entry}")
+                    else:
+                        refs.append(f"[REF] {entry}")
+                    if len(defs) + len(refs) >= max_hits * 2:
+                        break
             except Exception:
                 continue
     combined = defs + refs
@@ -3740,7 +3975,7 @@ def _apply_unified_patch(patch_text, workdir, sid=None):
                 if res_txt is None:
                     return f"ERROR: hunk {h_idx} failed to match in {new_path} ({_mode})"
                 updated = res_txt
-            save_checkpoint(sid, target)
+            save_checkpoint(sid, target, op="overwrite", tool="apply_patch")
             with open(target, "w", encoding="utf-8") as f:
                 f.write(updated)
             file_results.append(f"{new_path} ({len(hunks)} hunk(s))")
@@ -3819,7 +4054,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
 
         if name == "write_file":
             target = resolve_path(args["path"], workdir)
-            save_checkpoint(sid, target)
+            save_checkpoint(sid, target, tool="write_file")
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(args["content"])
@@ -3910,6 +4145,9 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
         if name == "move_file":
             src = resolve_path(args["src"], workdir)
             dst = resolve_path(args["dst"], workdir)
+            if not os.path.exists(src):
+                return f"ERROR: source not found: {src}", {}
+            save_checkpoint(sid, src, op="move", dest_path=dst, tool="move_file")
             os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
             shutil.move(src, dst)
             return f"OK: moved {src} -> {dst}", {}
@@ -3918,6 +4156,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             target = resolve_path(args["path"], workdir)
             if not os.path.isfile(target):
                 return f"ERROR: file not found: {target}", {}
+            save_checkpoint(sid, target, op="delete", tool="delete_file")
             os.remove(target)
             return f"OK: deleted {target}", {}
 
@@ -3996,6 +4235,12 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             return f"OK: downloaded {len(data)} bytes -> {target}", {}
 
         if name == "browser_action":
+            bpol = (load_config().get("browser_policy") or "enabled").strip().lower()
+            if bpol == "disabled":
+                return "ERROR: [Browser Disabled] Browser automation is disabled in the active preset/settings. Enable it in Settings → Agent to use browser_action.", {}
+            if bpol == "ask" and (args.get("action") or "").lower() not in ("read", "screenshot"):
+                ap = add_approval("browser", f"Approve browser {args.get('action')}", json.dumps(args)[:240], workdir, str(args.get("url") or ""))
+                return f"APPROVAL_REQUIRED (id={ap['id']}, policy=ask): Browser action paused in Approvals queue.", {}
             res = LIVE_BROWSER.run({**args, "workdir": workdir})
             meta = {}
             if res.get("image"):
@@ -4250,17 +4495,25 @@ def _is_tool_failure(result_text):
     return False
 
 
-def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event):
+def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="agent"):
     """Context-isolated worker (max 8 steps, clean memory) that returns only a crisp, verified summary."""
     sub_cfg = dict(cfg)
-    sub_cfg["temperature"] = max(0.45, min(float(cfg.get("temperature", 0.6)), 0.65))
+    try:
+        sub_cfg["temperature"] = max(0.0, min(2.0, float(cfg.get("temperature", 0.6))))
+    except Exception:
+        sub_cfg["temperature"] = 0.6
     sub_cfg["max_tokens"] = max(4096, min(int(cfg.get("max_tokens", 8192)), 6144))
-    sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+    eff_mode = (mode or "agent").strip().lower()
+    if eff_mode == "agent":
+        sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+    else:
+        allowed_ro = PLAN_TOOL_NAMES - {"delegate_task", "update_plan", "remember"}
+        sub_tools = [t for t in TOOLS if t["function"]["name"] in allowed_ro]
     msgs = [
         {
             "role": "system",
             "content": (
-                f"You are an isolated sub-agent worker.\nWorkspace: {workdir}\n"
+                f"You are an isolated sub-agent worker (mode: {eff_mode}).\nWorkspace: {workdir}\n"
                 "Complete ONLY the assigned task using tools, verify facts directly, and return a concise, "
                 "high-signal verdict (exact paths, lines, findings, exit codes). Zero fluff."
             ),
@@ -4285,10 +4538,10 @@ def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event):
             if parse_err:
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": parse_err})
                 continue
-            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid)
+            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid, mode=eff_mode)
             res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
             msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
-    return "Sub-agent reached step cap (6) without a final summary. Ask a narrower follow-up task."
+    return "Sub-agent reached step cap (8) without a final summary. Ask a narrower follow-up task."
 
 
 def build_mcp_awareness_block(query_text=""):
@@ -4407,8 +4660,20 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         rm = build_repo_map(workdir, max_chars=1600)
         if rm and not rm.startswith("("):
             sys_text += "\n\n[Repo Map — key symbols]\n" + rm
+        if mode == "agent" and (cfg.get("browser_policy") or "enabled").strip().lower() != "disabled":
+            sys_text += (
+                "\n\n[Live Visible Browser Rule]\n"
+                "You have `browser_action` wired directly to the user's live split-screen browser panel. "
+                "Whenever the user asks to open, browse, visit, preview, or test any website/URL — OR right after starting a local dev server "
+                "(e.g. http://localhost:PORT) — IMMEDIATELY call `browser_action(action='open', url=...)` so the browser auto-opens and the user "
+                "watches every action (open/click/type/scroll/select) live. Never tell the user to open the URL manually."
+            )
     else:
-        sys_text += "\n\nYou are in Chat mode with live web access (web_search, fetch_url), visible browser (browser_action), persistent memory (remember), and scheduled tasks (create_schedule)."
+        sys_text += (
+            "\n\nYou are in Chat mode with live web access (web_search, fetch_url), visible split-screen browser (browser_action), "
+            "persistent memory (remember), and scheduled tasks (create_schedule). "
+            "Whenever the user asks to open or browse a website, IMMEDIATELY call `browser_action(action='open', url=...)` so the browser auto-opens visibly."
+        )
     msgs = session.get("messages", [])
     latest_user = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user" and not m.get("hidden_obs")), "")
     sys_text += load_user_memory()
@@ -4604,6 +4869,26 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
     return out
 
 
+def _filter_payload_by_capabilities(payload, cfg):
+    """Proactively drop optional sampling/reasoning params unsupported by the active model's provider metadata."""
+    fresh = _get_fresh_model_meta(cfg, (cfg.get("model") or "").strip())
+    if not fresh:
+        return payload
+    sup = fresh.get("supported_parameters")
+    if not isinstance(sup, list) or not sup:
+        return payload
+    sup_set = {str(p).strip().lower() for p in sup}
+    optional_keys = ("top_k", "min_p", "frequency_penalty", "presence_penalty", "seed", "stop", "reasoning_effort")
+    for k in optional_keys:
+        if k in payload:
+            # OpenRouter advertises "reasoning" or "include_reasoning" for reasoning_effort support
+            if k == "reasoning_effort" and ("reasoning" in sup_set or "reasoning_effort" in sup_set or "include_reasoning" in sup_set):
+                continue
+            if k not in sup_set:
+                payload.pop(k, None)
+    return payload
+
+
 def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     parsed = urllib.parse.urlparse(url)
@@ -4669,6 +4954,7 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
     if tools_list:
         payload["tools"] = tools_list
         payload["tool_choice"] = "auto"
+    _filter_payload_by_capabilities(payload, cfg)
 
     def _do_request(pl):
         b = json.dumps(pl).encode("utf-8")
@@ -5032,14 +5318,12 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
     eff_persona = persona if persona in PERSONAS else (session_init.get("persona") or persona)
     if eff_persona in PERSONAS:
         cfg["system_prompt"] = cfg.get("system_prompt", DEFAULT_CONFIG["system_prompt"]) + "\n\n" + PERSONAS[eff_persona]
-    # Respect user temperature, only guarding against greedy 0.0 collapse in thinking mode
-    if session_init.get("temperature") is not None:
-        try:
-            cfg["temperature"] = float(session_init["temperature"])
-        except Exception:
-            pass
-    elif mode == "agent":
-        cfg["temperature"] = max(float(cfg.get("temperature", 0.6)), 0.35)
+    # Respect configured temperature authoritatively (session override or global/preset config), clamped to [0.0, 2.0]
+    raw_temp = session_init.get("temperature") if session_init.get("temperature") is not None else cfg.get("temperature", 0.6)
+    try:
+        cfg["temperature"] = max(0.0, min(2.0, float(raw_temp)))
+    except Exception:
+        cfg["temperature"] = 0.6
     cancel = threading.Event()
     base_tools = _tools_for_mode(mode)
     # Default: lazy MCP (zero full MCP tool schemas in prompt; use describe_mcp_tool + call_mcp_tool).
@@ -5332,7 +5616,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     sub_task = fn_args.get("task", "")
                     if acquire_llm_slot(sid, cancel):
                         try:
-                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel)
+                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel, mode=mode)
                         finally:
                             release_llm_slot(sid, acquired=True)
                     else:
