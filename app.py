@@ -46,6 +46,7 @@ DATA_DIR = os.environ.get("MADRIGAL_DATA_DIR") or os.path.join(BASE_DIR, "data")
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
 CHECKPOINTS_DIR = os.path.join(DATA_DIR, "checkpoints")
+FORKS_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_DIR)), "madrigal_forks")
 SCRATCH_DIR = os.path.join(DATA_DIR, "scratch")
 BROWSER_PROFILE_DIR = os.path.join(DATA_DIR, "browser_profile")
 MEMORY_PATH = os.path.join(DATA_DIR, "memory.md")
@@ -2344,6 +2345,163 @@ def session_changes_structured(sid, max_lines_per_file=600):
         "total_removed": tot_rem,
         "files": files_out,
     }
+
+
+_FORK_SKIP_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
+    ".next", ".nuxt", ".cache", "target", "madrigal_forks", ".pytest_cache",
+}
+
+
+def _remove_junction_safe(path):
+    """Remove a Windows directory junction or symlink WITHOUT deleting target contents."""
+    if not path:
+        return
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+            return
+        if os.name == "nt" and os.path.isdir(path):
+            # Junction points have reparse point attribute (0x400)
+            st = os.lstat(path)
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                os.rmdir(path)
+    except Exception:
+        pass
+
+
+def _link_node_modules_safe(src_dir, dst_dir):
+    """Fast junction/symlink for node_modules so forked web apps run `npm run dev` immediately without copying 500MB."""
+    src_nm = os.path.join(src_dir, "node_modules")
+    dst_nm = os.path.join(dst_dir, "node_modules")
+    if not os.path.isdir(src_nm) or os.path.exists(dst_nm):
+        return False
+    try:
+        if os.name == "nt":
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            p = subprocess.run(["cmd", "/c", "mklink", "/J", dst_nm, src_nm], capture_output=True, text=True, timeout=10, creationflags=no_win)
+            return p.returncode == 0
+        os.symlink(src_nm, dst_nm, target_is_directory=True)
+        return True
+    except Exception:
+        return False
+
+
+def _copy_tree_filtered(src_root, dst_root, only_changed=False, checkpoint_sid=None):
+    """Copy workspace files skipping heavy/build/VCS dirs and symlinks; optionally checkpoint overwritten targets."""
+    copied = []
+    for r, dirs, files in os.walk(src_root):
+        dirs[:] = [d for d in dirs if d not in _FORK_SKIP_DIRS and not os.path.islink(os.path.join(r, d))]
+        if os.name == "nt":
+            clean_dirs = []
+            for d in dirs:
+                dp = os.path.join(r, d)
+                try:
+                    if getattr(os.lstat(dp), "st_file_attributes", 0) & 0x400:
+                        continue
+                except Exception:
+                    pass
+                clean_dirs.append(d)
+            dirs[:] = clean_dirs
+        rel_dir = os.path.relpath(r, src_root)
+        target_dir = dst_root if rel_dir == "." else os.path.join(dst_root, rel_dir)
+        for fn in files:
+            sp = os.path.join(r, fn)
+            if os.path.islink(sp):
+                continue
+            dp = os.path.join(target_dir, fn)
+            try:
+                if only_changed and os.path.isfile(dp):
+                    with open(sp, "rb") as f1, open(dp, "rb") as f2:
+                        if f1.read() == f2.read():
+                            continue
+                os.makedirs(target_dir, exist_ok=True)
+                if checkpoint_sid:
+                    save_checkpoint(checkpoint_sid, dp, tool="fork_apply")
+                shutil.copy2(sp, dp)
+                copied.append(os.path.relpath(dp, dst_root).replace("\\", "/"))
+            except Exception:
+                continue
+    return copied
+
+
+def _create_isolated_fork_workspace(src_workdir, new_sid):
+    """Create a real isolated workspace copy/worktree for a forked session so 2 UI variants never clobber each other."""
+    if not src_workdir or not os.path.isdir(src_workdir) or not safe_id(new_sid):
+        return None
+    src_real = os.path.realpath(os.path.abspath(src_workdir))
+    os.makedirs(FORKS_DIR, exist_ok=True)
+    fork_dir = os.path.join(FORKS_DIR, new_sid)
+    strategy = "copy"
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if shutil.which("git"):
+        try:
+            chk = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=src_real, capture_output=True, text=True, timeout=8, creationflags=no_win)
+            if chk.returncode == 0:
+                wt = subprocess.run(["git", "worktree", "add", "--detach", fork_dir, "HEAD"], cwd=src_real, capture_output=True, text=True, timeout=25, creationflags=no_win)
+                if wt.returncode == 0 and os.path.isdir(fork_dir):
+                    strategy = "git_worktree"
+                    # Overlay any uncommitted local edits so the fork starts from exact current state
+                    _copy_tree_filtered(src_real, fork_dir, only_changed=True)
+        except Exception:
+            pass
+    if strategy != "git_worktree":
+        os.makedirs(fork_dir, exist_ok=True)
+        _copy_tree_filtered(src_real, fork_dir, only_changed=False)
+    linked_nm = _link_node_modules_safe(src_real, fork_dir)
+    return {
+        "parent_workdir": src_real,
+        "fork_workdir": os.path.realpath(os.path.abspath(fork_dir)),
+        "strategy": strategy,
+        "linked_node_modules": linked_nm,
+        "created_at": datetime.datetime.now().isoformat(),
+    }
+
+
+def _apply_fork_to_parent(session):
+    """Apply changed files from an isolated fork workspace back into the original project (checkpointed for /undo)."""
+    fm = (session or {}).get("fork_meta") or {}
+    parent_wd = fm.get("parent_workdir") or ""
+    fork_wd = fm.get("fork_workdir") or ""
+    parent_sid = fm.get("parent_sid") or ""
+    if not parent_wd or not fork_wd or not os.path.isdir(parent_wd) or not os.path.isdir(fork_wd):
+        return {"ok": False, "error": "Fork workspace or parent project directory not found."}
+    forks_real = os.path.realpath(os.path.abspath(FORKS_DIR))
+    fork_real = os.path.realpath(os.path.abspath(fork_wd))
+    if os.path.commonpath([forks_real, fork_real]) != forks_real:
+        return {"ok": False, "error": "Refused: fork path outside FORKS_DIR."}
+    copied = _copy_tree_filtered(fork_real, parent_wd, only_changed=True, checkpoint_sid=(parent_sid if safe_id(parent_sid) else None))
+    return {"ok": True, "copied": len(copied), "files": copied[:50], "parent_workdir": parent_wd}
+
+
+def _discard_fork_workspace(session):
+    """Safely delete an isolated fork workspace (unlinking node_modules junction first) and remove the forked session."""
+    fm = (session or {}).get("fork_meta") or {}
+    parent_wd = fm.get("parent_workdir") or ""
+    fork_wd = fm.get("fork_workdir") or ""
+    parent_sid = fm.get("parent_sid") or ""
+    strategy = fm.get("strategy") or "copy"
+    sid = (session or {}).get("id") or ""
+    if fork_wd and os.path.exists(fork_wd):
+        forks_real = os.path.realpath(os.path.abspath(FORKS_DIR))
+        fork_real = os.path.realpath(os.path.abspath(fork_wd))
+        if os.path.commonpath([forks_real, fork_real]) == forks_real:
+            _remove_junction_safe(os.path.join(fork_real, "node_modules"))
+            if strategy == "git_worktree" and parent_wd and os.path.isdir(parent_wd) and shutil.which("git"):
+                try:
+                    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                    subprocess.run(["git", "worktree", "remove", "--force", fork_real], cwd=parent_wd, capture_output=True, text=True, timeout=15, creationflags=no_win)
+                except Exception:
+                    pass
+            shutil.rmtree(fork_real, ignore_errors=True)
+    if sid and safe_id(sid):
+        sp = os.path.join(SESSIONS_DIR, f"{sid}.json")
+        if os.path.isfile(sp):
+            try:
+                os.remove(sp)
+            except Exception:
+                pass
+    return {"ok": True, "parent_sid": parent_sid}
 
 
 def load_user_memory():
@@ -7278,6 +7436,24 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self._send_json(500, {"ok": False, "error": str(exc)})
 
+        if path.startswith("/api/sessions/") and path.endswith("/fork/apply"):
+            sid = path.split("/", 5)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"ok": False, "error": "bad id"})
+            s = load_session(sid)
+            if not s or not s.get("fork_meta"):
+                return self._send_json(404, {"ok": False, "error": "Not a forked workspace session"})
+            return self._send_json(200, _apply_fork_to_parent(s))
+
+        if path.startswith("/api/sessions/") and path.endswith("/fork/discard"):
+            sid = path.split("/", 5)[3]
+            if not safe_id(sid):
+                return self._send_json(400, {"ok": False, "error": "bad id"})
+            s = load_session(sid)
+            if not s:
+                return self._send_json(404, {"ok": False, "error": "session not found"})
+            return self._send_json(200, _discard_fork_workspace(s))
+
         if path.startswith("/api/sessions/") and path.endswith("/fork"):
             sid = path.split("/", 4)[3]
             if not safe_id(sid):
@@ -7292,8 +7468,17 @@ class Handler(BaseHTTPRequestHandler):
             cloned["pinned"] = False
             cloned["created_at"] = datetime.datetime.now().isoformat()
             cloned["updated_at"] = datetime.datetime.now().isoformat()
+            fork_meta = None
+            src_wd = (src.get("workdir") or load_config().get("default_workdir") or "").strip()
+            if (src.get("mode") or "agent") == "agent" and src_wd and os.path.isdir(src_wd):
+                fork_info = _create_isolated_fork_workspace(src_wd, new_sid)
+                if fork_info:
+                    fork_info["parent_sid"] = sid
+                    cloned["workdir"] = fork_info["fork_workdir"]
+                    cloned["fork_meta"] = fork_info
+                    fork_meta = fork_info
             save_session(cloned)
-            return self._send_json(200, {"ok": True, "session_id": new_sid, "title": cloned["title"]})
+            return self._send_json(200, {"ok": True, "session_id": new_sid, "title": cloned["title"], "fork_meta": fork_meta})
 
         if path.startswith("/api/sessions/") and path.endswith("/compact"):
             sid = path.split("/", 4)[3]

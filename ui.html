@@ -1558,6 +1558,21 @@
   .d-txt { white-space: pre; padding-right: 14px; color: var(--text); }
   .d-row.hunk .d-txt { color: var(--muted); padding: 2px 10px; }
 
+  /* Isolated Fork Workspace Banner */
+  .fork-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 14px; background: rgba(59, 130, 246, 0.09);
+    border-bottom: 1px solid rgba(59, 130, 246, 0.25); font-size: 12px; color: var(--text);
+  }
+  .fork-banner.open { display: flex; }
+  .fork-banner-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .fork-tag {
+    font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+    background: rgba(59, 130, 246, 0.2); color: #60a5fa; white-space: nowrap;
+  }
+  .fork-info { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fork-banner-r { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
   /* Right Files / Plan Panel */
   .rpanel {
     width: var(--rp-w, 250px); min-width: 180px; max-width: 50%;
@@ -1683,6 +1698,16 @@
       <button type="button" class="view-tab active" data-view-tab="chat">Chat</button>
       <button type="button" class="view-tab" data-view-tab="trajectory">Trajectory</button>
       <button type="button" class="view-tab" data-view-tab="statistics">Statistics</button>
+    </div>
+    <div class="fork-banner" id="forkBanner">
+      <div class="fork-banner-l">
+        <span class="fork-tag">Isolated Fork</span>
+        <span class="fork-info" id="forkBannerInfo"></span>
+      </div>
+      <div class="fork-banner-r">
+        <button type="button" class="btn btn-primary" id="forkApplyBtn" style="padding:3px 10px;font-size:11.5px;">Apply to Main</button>
+        <button type="button" class="btn btn-ghost" id="forkDiscardBtn" style="padding:3px 9px;font-size:11.5px;color:#f87171;">Discard Fork</button>
+      </div>
     </div>
     <div class="messages" id="messages"></div>
     <div class="sub-view" id="trajectoryView"></div>
@@ -3573,7 +3598,7 @@
     if (sm !== mode) { await switchMode(sm); return; }
     if (sm === "agent" && activeSession.workdir) $("workdirInput").value = activeSession.workdir;
     if (activeSession.persona) { persona = activeSession.persona; syncPersonaTag(); }
-    lastMsgKey = ""; renderPlan(sm === "agent" ? (activeSession.plan || []) : []); syncConvertBtn(); renderMessages(true);
+    lastMsgKey = ""; renderPlan(sm === "agent" ? (activeSession.plan || []) : []); syncConvertBtn(); syncForkBanner(); renderMessages(true);
     loadSessions($("searchInput").value);
     if (sm === "agent") { refreshSessionChanges(); if ($("rpanel").classList.contains("open")) refreshFiles(); }
     else { lastSessionChanges = null; $("dpanel").classList.remove("open"); syncResizers(); }
@@ -3939,7 +3964,10 @@
       if (!activeId) { $("statusLine").textContent = "Open a session first to /fork"; return; }
       try {
         const f = await api(`/api/sessions/${activeId}/fork`, { method: "POST" });
-        if (f.ok && f.session_id) { await openSession(f.session_id); $("statusLine").textContent = "Forked session"; }
+        if (f.ok && f.session_id) {
+          await openSession(f.session_id);
+          $("statusLine").textContent = f.fork_meta ? `Forked into isolated workspace (${f.fork_meta.strategy})` : "Forked session";
+        }
       } catch (e) { $("statusLine").textContent = e.message; }
       return;
     }
@@ -4149,6 +4177,49 @@
   }
   $("dCommitGoBtn").onclick = runDiffCommit;
   $("dCommitInp").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runDiffCommit(); } else if (e.key === "Escape") { $("dCommitBar").classList.remove("open"); } });
+  function syncForkBanner() {
+    const b = $("forkBanner");
+    if (!b) return;
+    const fm = activeSession?.fork_meta;
+    if (fm && fm.fork_workdir) {
+      const proj = (fm.parent_workdir || "").split(/[\\/]/).filter(Boolean).pop() || "project";
+      $("forkBannerInfo").textContent = `${fm.strategy === "git_worktree" ? "Git worktree" : "Isolated copy"} of ${proj} — edits here never overwrite main`;
+      $("forkBannerInfo").title = fm.fork_workdir;
+      b.classList.add("open");
+    } else {
+      b.classList.remove("open");
+    }
+  }
+  $("forkApplyBtn").onclick = async () => {
+    if (!activeId) return;
+    $("forkApplyBtn").disabled = true;
+    $("statusLine").textContent = "Applying fork to main project...";
+    try {
+      const r = await api(`/api/sessions/${activeId}/fork/apply`, { method: "POST" });
+      if (r.ok) {
+        $("statusLine").textContent = `Applied ${r.copied} changed file(s) to main project (undoable via /undo)`;
+      } else {
+        $("statusLine").textContent = r.error || "Apply failed";
+      }
+    } catch (e) { $("statusLine").textContent = e.message; }
+    finally { $("forkApplyBtn").disabled = false; }
+  };
+  $("forkDiscardBtn").onclick = async () => {
+    if (!activeId) return;
+    if (!confirm("Discard this forked workspace and delete its isolated copy? Your main project will NOT be touched.")) return;
+    try {
+      const r = await api(`/api/sessions/${activeId}/fork/discard`, { method: "POST" });
+      if (r.ok) {
+        $("forkBanner").classList.remove("open");
+        $("statusLine").textContent = "Fork discarded cleanly";
+        await loadSessions($("searchInput").value);
+        if (r.parent_sid) { await openSession(r.parent_sid); }
+        else { activeId = null; activeSession = null; renderMessages(true); }
+      } else {
+        $("statusLine").textContent = r.error || "Discard failed";
+      }
+    } catch (e) { $("statusLine").textContent = e.message; }
+  };
   $("dUndoBtn").onclick = async () => {
     if (!activeId) return;
     const outEl = $("dCommitMsg");

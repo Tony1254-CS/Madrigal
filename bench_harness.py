@@ -444,7 +444,42 @@ def run_offline_bench():
 
         check("structured session changes API", t_structured_changes_api)
         check("automated regression recovery rollback", t_regression_recovery_rollback)
+        def t_isolated_workspace_fork():
+            pdir = tempfile.mkdtemp(prefix="madrigal_fork_proj_")
+            parent_sid = "bench_fp_" + str(int(time.time()))
+            fork_sid = "bench_fk_" + str(int(time.time()))
+            cdir = os.path.join(app.CHECKPOINTS_DIR, parent_sid)
+            try:
+                main_ui = os.path.join(pdir, "index.html")
+                with open(main_ui, "w", encoding="utf-8") as f:
+                    f.write("<h1>UI Variant 1</h1>\n")
+                fm = app._create_isolated_fork_workspace(pdir, fork_sid)
+                assert fm and os.path.isdir(fm["fork_workdir"]), fm
+                fm["parent_sid"] = parent_sid
+                fork_ui = os.path.join(fm["fork_workdir"], "index.html")
+                assert os.path.isfile(fork_ui), "fork missing index.html"
+                # Edit inside fork via execute_tool (proves security boundary allows FORKS_DIR)
+                wres, _ = app.execute_tool("write_file", {"path": "index.html", "content": "<h1>UI Variant 2</h1>\n"}, fm["fork_workdir"], sid=fork_sid, mode="agent")
+                assert wres.startswith("OK:"), wres
+                # Main project MUST remain untouched
+                assert open(main_ui).read() == "<h1>UI Variant 1</h1>\n", "main project was clobbered!"
+                assert open(fork_ui).read() == "<h1>UI Variant 2</h1>\n", "fork edit failed!"
+                # Apply fork to main (with checkpoint so undo restores Variant 1)
+                ap = app._apply_fork_to_parent({"id": fork_sid, "fork_meta": fm})
+                assert ap["ok"] and ap["copied"] == 1 and open(main_ui).read() == "<h1>UI Variant 2</h1>\n", ap
+                u = app.undo_last_checkpoint(parent_sid)
+                assert u["ok"] and open(main_ui).read() == "<h1>UI Variant 1</h1>\n", u
+                # Discard fork cleanly
+                dc = app._discard_fork_workspace({"id": fork_sid, "fork_meta": fm})
+                assert dc["ok"] and not os.path.exists(fm["fork_workdir"]) and os.path.isfile(main_ui), dc
+                return "2 UIs isolated + apply + undo + discard ok"
+            finally:
+                shutil.rmtree(pdir, ignore_errors=True)
+                shutil.rmtree(cdir, ignore_errors=True)
+                shutil.rmtree(os.path.join(app.CHECKPOINTS_DIR, fork_sid), ignore_errors=True)
+
         check("git worktree isolated subagent", t_worktree_isolated_subagent)
+        check("isolated workspace fork (2 UIs)", t_isolated_workspace_fork)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
