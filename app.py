@@ -566,6 +566,8 @@ DEFAULT_CONFIG = {
     "context_limit_mode": "auto",
     "max_tokens_mode": "auto",
     "auto_skills": True,
+    "smart_routing": False,
+    "fast_model": "",
     "active_preset_id": "preset_web_beast",
     "agent_presets": [
         {
@@ -861,16 +863,35 @@ TOOLS = [
         "function": {
             "name": "delegate_task",
             "description": (
-                "Spawn an isolated clean-context sub-agent to handle a noisy sub-task "
-                "(e.g. scan many files, inspect huge logs, run verification checks) and return ONLY a concise verified verdict. "
-                "Keeps your main context window clean and sharp."
+                "Spawn an isolated clean-context sub-agent to handle a focused sub-task "
+                "(e.g. scan many files, inspect logs, run verification checks) and return a structured verdict "
+                "(Status, Files, Findings, Blockers). Keeps your main context window clean."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string", "description": "Clear, self-contained sub-task and what to return."},
+                    "role": {"type": "string", "enum": ["research", "implement", "verify"], "description": "research = strictly read-only; implement = full workspace tools (agent mode only); verify = run checks/tests."},
+                    "max_steps": {"type": "integer", "description": "Optional step cap (2-12, default 8)."},
                 },
                 "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "review_changes",
+            "description": (
+                "Run an independent, clean-context code review over the current session or git diff. "
+                "Checks for bugs, regressions, security flaws, missed callers, and edge cases without prior-turn bias. "
+                "Call this before finalizing non-trivial multi-file edits."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "focus": {"type": "string", "description": "Optional review focus (e.g. security, edge cases, backward compatibility)."},
+                },
             },
         },
     },
@@ -896,7 +917,7 @@ TOOLS = [
 
 CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp", "describe_mcp_tool", "call_mcp_tool")]
 
-PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task"}
+PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task", "review_changes"}
 PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
 
 MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
@@ -1403,6 +1424,7 @@ _ALLOWED_CONFIG_KEYS = {
     "active_preset_id", "remote_linux_url", "remote_linux_token",
     "remote_linux_enabled", "web_search_enabled", "reasoning_effort",
     "stream", "auto_compact", "auto_title", "compact_threshold",
+    "smart_routing", "fast_model",
 }
 _UI_CACHE = {"key": None, "raw": b"", "gz": b""}
 _UI_CACHE_LOCK = threading.Lock()
@@ -4495,34 +4517,108 @@ def _is_tool_failure(result_text):
     return False
 
 
-def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="agent"):
-    """Context-isolated worker (max 8 steps, clean memory) that returns only a crisp, verified summary."""
+def _select_routed_model(cfg, task_kind="main"):
+    """Opt-in intelligent model routing: off by default so primary model is never swapped silently."""
+    primary = (cfg.get("model") or "").strip()
+    if not bool(cfg.get("smart_routing")):
+        return primary
+    fast = (cfg.get("fast_model") or "").strip()
+    if fast and task_kind in ("summary", "subagent_research"):
+        return fast
+    return primary
+
+
+def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
+    """Clean-context, zero-tool independent code reviewer over session_diff or git diff."""
+    diff_txt = ""
+    if sid and safe_id(sid):
+        sd = session_diff(sid)
+        if sd and not sd.startswith(("No file edits", "Invalid session", "(no net changes)")):
+            diff_txt = sd
+    if not diff_txt and workdir and os.path.isdir(workdir) and shutil.which("git"):
+        try:
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            p = subprocess.run(["git", "diff", "HEAD"], cwd=workdir, capture_output=True, text=True, timeout=15, creationflags=no_win)
+            if p.returncode == 0 and (p.stdout or "").strip():
+                diff_txt = p.stdout.strip()
+        except Exception:
+            pass
+    if not diff_txt:
+        return "VERDICT: APPROVE\nNo uncommitted or session file changes found to review."
+    rev_cfg = dict(cfg)
+    rev_cfg["model"] = _select_routed_model(cfg, "review")
+    try:
+        rev_cfg["temperature"] = max(0.0, min(0.25, float(cfg.get("temperature", 0.35))))
+    except Exception:
+        rev_cfg["temperature"] = 0.2
+    rev_cfg["max_tokens"] = min(4096, int(cfg.get("max_tokens", 8192) or 8192))
+    focus_line = f"\nExtra focus requested: {focus.strip()}" if (focus or "").strip() else ""
+    msgs = [
+        {
+            "role": "system",
+            "content": (
+                "You are an independent Staff Code Reviewer with zero bias from the author.\n"
+                "Inspect ONLY the provided unified diff for real bugs, regressions, security flaws, "
+                "resource leaks, broken invariants, edge cases, and missing error handling.\n"
+                "Return strictly:\n"
+                "VERDICT: APPROVE or CHANGES_REQUESTED\n"
+                "FINDINGS: bullet list with [Critical|High|Medium|Low] file:line — exact defect & fix (or 'None').\n"
+                "Zero praise, zero filler."
+            ),
+        },
+        {"role": "user", "content": f"Review this diff:{focus_line}\n\n```diff\n{diff_txt[:18000]}\n```"},
+    ]
+    c, _r, _tcs, _ = stream_llm_turn(rev_cfg, msgs, [], cancel_event, lambda *a: None)
+    return (c or "VERDICT: APPROVE\n(empty reviewer response)").strip()[:4000]
+
+
+def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="agent", role="implement", max_steps=8, timeout_sec=90):
+    """Context-isolated worker with role-based permissions, step cap, wall-clock timeout, and structured verdict."""
+    eff_mode = (mode or "agent").strip().lower()
+    eff_role = (role or ("research" if eff_mode != "agent" else "implement")).strip().lower()
+    if eff_role not in ("research", "implement", "verify"):
+        eff_role = "research" if eff_mode != "agent" else "implement"
+    if eff_mode != "agent":
+        eff_role = "research"
+    steps_cap = max(2, min(12, int(max_steps or 8)))
+    deadline = time.time() + max(15, min(180, int(timeout_sec or 90)))
+
     sub_cfg = dict(cfg)
+    sub_cfg["model"] = _select_routed_model(cfg, "subagent_research" if eff_role == "research" else "main")
     try:
         sub_cfg["temperature"] = max(0.0, min(2.0, float(cfg.get("temperature", 0.6))))
     except Exception:
         sub_cfg["temperature"] = 0.6
     sub_cfg["max_tokens"] = max(4096, min(int(cfg.get("max_tokens", 8192)), 6144))
-    eff_mode = (mode or "agent").strip().lower()
-    if eff_mode == "agent":
-        sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
-    else:
-        allowed_ro = PLAN_TOOL_NAMES - {"delegate_task", "update_plan", "remember"}
+
+    if eff_role == "research" or eff_mode != "agent":
+        allowed_ro = PLAN_TOOL_NAMES - {"delegate_task", "update_plan", "remember", "review_changes"}
         sub_tools = [t for t in TOOLS if t["function"]["name"] in allowed_ro]
+        tool_exec_mode = "plan"
+    elif eff_role == "verify":
+        allowed_ver = (PLAN_TOOL_NAMES - {"delegate_task", "update_plan", "remember", "review_changes"}) | {"run_tests", "run_command"}
+        sub_tools = [t for t in TOOLS if t["function"]["name"] in allowed_ver]
+        tool_exec_mode = "agent"
+    else:
+        sub_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "request_approval", "create_schedule", "review_changes") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+        tool_exec_mode = "agent"
+
     msgs = [
         {
             "role": "system",
             "content": (
-                f"You are an isolated sub-agent worker (mode: {eff_mode}).\nWorkspace: {workdir}\n"
-                "Complete ONLY the assigned task using tools, verify facts directly, and return a concise, "
-                "high-signal verdict (exact paths, lines, findings, exit codes). Zero fluff."
+                f"You are an isolated sub-agent worker (mode: {eff_mode}, role: {eff_role}).\nWorkspace: {workdir}\n"
+                "Complete ONLY the assigned task using tools, verify facts directly, and end with a concise structured verdict:\n"
+                "Status: OK | BLOCKED\nFiles: exact paths/lines inspected or changed\nFindings: concrete facts/exit codes\nBlockers: none or exact issue\nZero fluff."
             ),
         },
         {"role": "user", "content": str(task or "")},
     ]
-    for _ in range(8):
+    for _ in range(steps_cap):
         if cancel_event.is_set():
-            return "Sub-agent cancelled."
+            return "Status: BLOCKED\nBlockers: Sub-agent cancelled."
+        if time.time() > deadline:
+            return f"Status: BLOCKED\nBlockers: Sub-agent timed out after {int(timeout_sec)}s."
         c, r, tcs, _ = stream_llm_turn(sub_cfg, msgs, sub_tools, cancel_event, lambda *a: None)
         if not tcs:
             return (c or "(empty sub-agent response)").strip()[:4000]
@@ -4532,16 +4628,16 @@ def run_isolated_subagent(task, workdir, parent_sid, cfg, cancel_event, mode="ag
         msgs.append(a_sub)
         for tc in tcs:
             if cancel_event.is_set():
-                return "Sub-agent cancelled."
+                return "Status: BLOCKED\nBlockers: Sub-agent cancelled."
             fn = tc["function"]["name"]
             fargs, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
             if parse_err:
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": parse_err})
                 continue
-            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid, mode=eff_mode)
+            res, _ = execute_tool(fn, fargs, workdir, sid=parent_sid, mode=tool_exec_mode)
             res = spool_large_tool_output(parent_sid, fn, res, threshold=2200, preview_chars=900)
             msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res})
-    return "Sub-agent reached step cap (8) without a final summary. Ask a narrower follow-up task."
+    return f"Status: BLOCKED\nBlockers: Sub-agent reached step cap ({steps_cap}) without a final summary. Ask a narrower follow-up task."
 
 
 def build_mcp_awareness_block(query_text=""):
@@ -5614,13 +5710,24 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     meta = {}
                 elif fn == "delegate_task":
                     sub_task = fn_args.get("task", "")
+                    sub_role = fn_args.get("role") or ("research" if mode != "agent" else "implement")
+                    sub_steps = fn_args.get("max_steps") or 8
                     if acquire_llm_slot(sid, cancel):
                         try:
-                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel, mode=mode)
+                            result = run_isolated_subagent(sub_task, workdir, sid, cfg, cancel, mode=mode, role=sub_role, max_steps=sub_steps)
                         finally:
                             release_llm_slot(sid, acquired=True)
                     else:
                         result = "Sub-agent cancelled."
+                    meta = {}
+                elif fn == "review_changes":
+                    if acquire_llm_slot(sid, cancel):
+                        try:
+                            result = run_independent_code_review(workdir, sid, cfg, cancel, focus=fn_args.get("focus") or "")
+                        finally:
+                            release_llm_slot(sid, acquired=True)
+                    else:
+                        result = "Code review cancelled."
                     meta = {}
                 else:
                     result, meta = execute_tool(fn, fn_args, workdir, sid=sid, mode=mode)
