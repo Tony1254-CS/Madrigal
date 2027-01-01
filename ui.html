@@ -527,9 +527,9 @@
   .msg-user {
     align-self: flex-end; max-width: 84%; background: var(--surface-2);
     border: 1px solid var(--border-2); border-radius: 14px 14px 4px 14px;
-    padding: 9px 13px; line-height: 1.5; color: var(--text);
+    padding: 9px 13px; line-height: 1.5; color: var(--text); user-select: text;
   }
-  .msg-assistant { width: 100%; line-height: 1.66; color: var(--text); }
+  .msg-assistant { width: 100%; line-height: 1.66; color: var(--text); user-select: text; }
   .msg-error {
     background: rgba(240,109,109,0.08); border: 1px solid rgba(240,109,109,0.28);
     color: #fca5a5; border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
@@ -539,8 +539,8 @@
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 999px; padding: 3px 11px;
   }
-  .user-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; opacity: 0; transition: opacity 0.12s; }
-  .msg-wrap:hover .user-acts { opacity: 1; }
+  .user-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; opacity: 0.48; transition: opacity 0.14s; }
+  .msg-wrap:hover .user-acts, .user-acts:focus-within { opacity: 1; }
   .user-acts .act { background: none; border: none; color: var(--dim); font-size: 11px; cursor: pointer; padding: 1px 5px; border-radius: 4px; }
   .user-acts .act:hover { color: var(--text); background: var(--surface-2); }
   .queue-pill {
@@ -2861,9 +2861,38 @@
     return out.join("\n").replace(/\u0000B(\d+)\u0000/g, (_, idx) => blocks[Number(idx)] ?? "");
   }
 
+  async function copyToClipboard(text) {
+    const val = String(text ?? "");
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   function wireCopy(root) {
     root.querySelectorAll(".copy-btn").forEach(b => {
-      b.onclick = () => { navigator.clipboard.writeText(b.closest(".code-wrap").querySelector("code").textContent); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1000); };
+      b.onclick = async () => {
+        const ok = await copyToClipboard(b.closest(".code-wrap").querySelector("code").textContent);
+        b.textContent = ok ? "Copied" : "Failed";
+        setTimeout(() => b.textContent = "Copy", 1000);
+      };
     });
     root.querySelectorAll(".preview-btn").forEach(b => {
       b.onclick = () => {
@@ -3693,8 +3722,15 @@
             return `<span class="att-badge">${esc(a.orig_name)}</span>`;
           }).join("") + `</div>`;
         }
-        const editBtn = (activeId && !isRun) ? `<div class="user-acts"><button class="act" data-edit-mi="${mi}">Edit</button></div>` : "";
-        w.innerHTML = `<div class="msg-user">${attHtml}<div class="content">${renderMd(m.content || "")}</div></div>${editBtn}`;
+        const editBtn = (activeId && !isRun) ? `<button class="act" type="button" data-edit-mi="${mi}">Edit</button>` : "";
+        const userActs = `<div class="user-acts"><button class="act" type="button" data-cp-user="1">Copy</button>${editBtn}</div>`;
+        w.innerHTML = `<div class="msg-user">${attHtml}<div class="content">${renderMd(m.content || "")}</div></div>${userActs}`;
+        const ucp = w.querySelector("[data-cp-user]");
+        if (ucp) ucp.onclick = async (e) => {
+          const ok = await copyToClipboard(m.content || "");
+          e.target.textContent = ok ? "Copied" : "Failed";
+          setTimeout(() => e.target.textContent = "Copy", 1000);
+        };
         const eb = w.querySelector("[data-edit-mi]");
         if (eb) eb.onclick = async () => {
           const orig = m.content || "";
@@ -3717,7 +3753,7 @@
           if (m.content) inner += `<div class="content">${renderMd(m.content)}</div>`;
           inner += `<div class="msg-meta">${m.tps ? `<span>${m.tps} t/s</span>` : ""}<button class="act" data-cp="1">Copy</button>${(isLast && activeId && !isRun) ? `<button class="act" data-regen="1">Retry</button>` : ""}</div></div>`;
           w.innerHTML = inner;
-          w.querySelector("[data-cp]").onclick = (e) => { navigator.clipboard.writeText(m.content || ""); e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1000); };
+          w.querySelector("[data-cp]").onclick = async (e) => { const ok = await copyToClipboard(m.content || ""); e.target.textContent = ok ? "Copied" : "Failed"; setTimeout(() => e.target.textContent = "Copy", 1000); };
           const rb = w.querySelector("[data-regen]");
           if (rb) rb.onclick = async () => { let ui = mi - 1; while (ui >= 0 && msgs[ui].role !== "user") ui--; if (ui < 0) return; const prev = msgs[ui].content || ""; await fetch(`/api/sessions/${activeId}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ truncate_to: ui }) }); $("input").value = prev; send(); };
           wireCopy(w); box.appendChild(w);
@@ -3751,7 +3787,7 @@
         if (lj.live_reasoning) inner += `<details class="think"${!lj.live_content ? " open" : ""}><summary>Thinking</summary><pre>${esc(lj.live_reasoning)}</pre></details>`;
         if (lj.live_content) inner += `<div class="content">${renderMd(lj.live_content)}</div>`;
         else if (!lj.live_reasoning) inner += `<span style="color:var(--dim);font-size:12px;">${esc(lj.detail)}</span>`;
-        if (lj.live_tps > 0 && (lj.live_content || lj.live_reasoning)) inner += `<div class="live-tps">${lj.live_tps} t/s</div>`;
+        if (lj.live_tps > 0) inner += `<div class="live-tps">${lj.live_tps} t/s</div>`;
       }
       w.innerHTML = inner + `</div>`; box.appendChild(w);
       if (Array.isArray(lj.queued_msgs) && lj.queued_msgs.length) {

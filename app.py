@@ -3078,6 +3078,10 @@ def match_skills(query_text, limit=2):
         intent_boosts["firebase"] = 4
     if any(k in q_low for k in ("code", "fix", "bug", "feature", "refactor", "build", "implement", "edit", "game", "app")):
         intent_boosts["autonomous-coder"] = 3
+    is_cp_query = any(k in q_low for k in ("competitive programming", "codeforces", "leetcode", "icpc", "atcoder", "segment tree", "fenwick", "time limit", "subarray", "stdin", "stdout"))
+    if is_cp_query:
+        intent_boosts["autonomous-coder"] = 4
+        intent_boosts["python-performance-optimization"] = 4
 
     is_web_query = any(k in q_low for k in ("website", "web app", "landing page", "frontend", "css", "tailwind", "html", "ui", "ux", "navbar", "hero", "dashboard", "portfolio", "responsive", "component"))
     wants_video = any(k in q_low for k in ("video", "film", "movie", "cinema", "remotion", "youtube", "tiktok", "shorts", "podcast", "audio edit", "montage", "storyboard"))
@@ -3102,6 +3106,8 @@ def match_skills(query_text, limit=2):
         overlap = len(q_toks & info["tokens"])
         boost = intent_boosts.get(sid, 0)
         if is_web_query and not wants_video and any(t in sid_low for t in off_domain_video_terms):
+            continue
+        if is_cp_query and sid_low in ("failure-engineer", "chaos-engineer", "demo-breaker"):
             continue
         # Gate vendor/platform skills behind explicit mention in user prompt
         sid_parts = set(re.split(r"[-_]", sid_low))
@@ -4790,7 +4796,8 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             pol = (load_config().get("terminal_policy") or "auto_safe").strip().lower()
             if _command_needs_approval(cmd_str, pol):
                 ap = add_approval("shell", f"Approve command ({pol})", cmd_str[:240], workdir, cmd_str)
-                return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.\nCommand: {cmd_str}", {}
+                hint = " Tip: avoid `python -c`/`node -e` inline one-liners under auto_safe — write a small script with `write_file` and run `python script.py` instead." if any(x in cmd_str.lower() for x in ("python -c", "python3 -c", "node -e")) else ""
+                return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.{hint}\nCommand: {cmd_str}", {}
             if args.get("background"):
                 return start_background_command(cmd_str, workdir=workdir), {}
             t_sec = max(5, min(300, int(args.get("timeout") or 60)))
@@ -5445,8 +5452,8 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         if mode == "agent" and (cfg.get("browser_policy") or "enabled").strip().lower() != "disabled":
             sys_text += (
                 "\n\n[Execution Speed & Live Browser Rule]\n"
-                "- Batch independent read_file/write_file/edit_file calls in parallel in one turn instead of 1 file per turn.\n"
-                "- Keep static HTML/CSS/JS clean and concise (prefer crisp modular files over bloated >25 KB monoliths; avoid `python -c`/`node -e` one-liners under auto_safe — use `node --check` or safe scripts).\n"
+                "- Batch independent reads/writes in parallel, AND batch sequential steps like `write_file` + `run_command` or `edit_file` + `run_tests` in ONE turn (mutating tools execute in exact call order). NEVER waste a standalone turn calling only `update_plan`.\n"
+                "- Keep static HTML/CSS/JS clean and concise (prefer crisp modular files over bloated >25 KB monoliths; avoid `python -c`/`node -e` one-liners under auto_safe — use `write_file` + `python script.py` or `node --check`).\n"
                 "- For TypeScript/Next.js/Vite projects, run `npx tsc --noEmit` first (fast, lists ALL type errors at once) and fix them in one batch before running `npm run build`.\n"
                 f"- Never start local preview servers on port {PORT} (reserved by Madrigal) — use port 4173, 3000, or 5173. Immediately call `browser_action(action='open', url=...)` after starting a dev server or when asked to preview a site."
             )
@@ -6166,11 +6173,26 @@ def run_swarm_job(sid, task, workdir):
                     if sid in JOBS:
                         JOBS[sid]["conn"] = conn
 
+            def on_swarm_tool_prog(fn_name, path_hint, arg_bytes, est_tps, _rn=role_name):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        kb = f"{arg_bytes / 1024:.1f} KB" if arg_bytes >= 1024 else f"{arg_bytes} B"
+                        if fn_name == "write_file" and path_hint:
+                            JOBS[sid]["detail"] = f"Swarm [{_rn}] writing {path_hint} ({kb})..."
+                        elif fn_name == "edit_file" and path_hint:
+                            JOBS[sid]["detail"] = f"Swarm [{_rn}] editing {path_hint} ({kb})..."
+                        else:
+                            JOBS[sid]["detail"] = f"Swarm [{_rn}] preparing {fn_name} ({kb})..."
+                        if est_tps:
+                            JOBS[sid]["live_tps"] = est_tps
+
             session_ctx = _build_swarm_session_context(session, workdir)
             prior = "\n\n".join(f"### {rn} Report\n{rt}" for rn, rt in reports)
             sys_msg = (
                 f"You are the {role_name} agent in a multi-agent Swarm.\n{role_inst}\n"
-                f"Workspace: {workdir}\nOS: {os.name} ({sys.platform})."
+                f"Workspace: {workdir}\nOS: {os.name} ({sys.platform}).\n"
+                f"Speed rule: batch independent reads/writes and `write_file`+`run_command` in one turn. "
+                f"Never use port {PORT} for preview servers (use 4173, 3000, or 5173)."
             )
             if preset_prompt and role_name in ("Architect", "Builder"):
                 sys_msg += f"\n\n[Active Engineering Standards]\n{preset_prompt}"
@@ -6192,14 +6214,37 @@ def run_swarm_job(sid, task, workdir):
             final_text = []
             touched_actions = []
             role_steps = 8 if role_name == "Architect" else (builder_steps if role_name == "Builder" else 12)
-            for _ in range(role_steps):
+            last_step_failed = False
+            for r_step in range(role_steps):
                 if cancel.is_set():
                     break
+                # Prune bulky write_file/apply_patch payloads from older assistant turns inside this role
+                if len(msgs) > 4:
+                    for mi in range(2, len(msgs) - 2):
+                        mm = msgs[mi]
+                        if mm.get("role") == "assistant" and mm.get("tool_calls"):
+                            for mtc in mm["tool_calls"]:
+                                mfn = (mtc.get("function") or {}).get("name") or ""
+                                marg = (mtc.get("function") or {}).get("arguments") or ""
+                                if mfn in ("write_file", "apply_patch") and isinstance(marg, str) and len(marg) > 1500:
+                                    try:
+                                        mp = json.loads(marg)
+                                        if isinstance(mp, dict) and mfn == "write_file" and isinstance(mp.get("content"), str) and len(mp["content"]) > 1200:
+                                            mtc["function"]["arguments"] = json.dumps({"path": mp.get("path", ""), "content": f"[pruned: {len(mp['content'])} chars already written]"})
+                                        elif isinstance(mp, dict) and mfn == "apply_patch" and isinstance(mp.get("patch"), str) and len(mp["patch"]) > 1500:
+                                            mtc["function"]["arguments"] = json.dumps({"patch": f"[pruned: {len(mp['patch'])} char patch already applied]"})
+                                    except Exception:
+                                        pass
                 acquired = acquire_llm_slot(sid, cancel)
                 if not acquired:
                     break
                 try:
-                    c, r, tcs, tps = stream_llm_turn(cfg, msgs, role_tools, cancel, on_chunk, on_conn_r)
+                    turn_cfg = cfg
+                    base_eff = (cfg.get("reasoning_effort") or "medium").strip().lower()
+                    if base_eff == "high" and r_step >= 1 and not last_step_failed:
+                        turn_cfg = dict(cfg)
+                        turn_cfg["reasoning_effort"] = "medium"
+                    c, r, tcs, tps = stream_llm_turn(turn_cfg, msgs, role_tools, cancel, on_chunk, on_conn_r, on_tool_progress=on_swarm_tool_prog)
                 finally:
                     release_llm_slot(sid, acquired=True)
                 if c:
@@ -6212,6 +6257,7 @@ def run_swarm_job(sid, task, workdir):
                 msgs.append(a_entry)
                 if not tcs or cancel.is_set():
                     break
+                last_step_failed = False
                 for tc in tcs:
                     if cancel.is_set():
                         break
@@ -6224,12 +6270,14 @@ def run_swarm_job(sid, task, workdir):
                         if fn in ("write_file", "edit_file", "apply_patch", "run_command", "run_tests", "browser_action"):
                             lbl = fn_args.get("path") or fn_args.get("command") or fn_args.get("url") or fn_args.get("action") or ""
                             touched_actions.append(f"{fn}({str(lbl)[:60]})")
+                    if _is_tool_failure(res_txt):
+                        last_step_failed = True
                     res_txt = spool_large_tool_output(sid, fn, res_txt)
                     msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res_txt})
                     t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args or {}, "content": res_txt, "ts": datetime.datetime.now().isoformat()}
                     if meta.get("image_url"): t_msg["image_url"] = meta["image_url"]
                     session["messages"].append(t_msg)
-                    save_session(session)
+                save_session(session)
 
             # Never emit "(no output)" when a role did real tool work up to its step cap
             if not final_text and not cancel.is_set():
