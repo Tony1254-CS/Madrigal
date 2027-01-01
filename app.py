@@ -1142,7 +1142,7 @@ class LiveBrowser:
                         u = "https://" + u
                     parsed_u = urllib.parse.urlparse(u)
                     if parsed_u.hostname in ("127.0.0.1", "localhost", "::1") and parsed_u.port == PORT:
-                        res_q.put({"text": "ERROR: [Security] Refused to open Madrigal's own UI inside LiveBrowser.", "image": None})
+                        res_q.put({"text": f"ERROR: [Security] Refused to open Madrigal's own UI (port {PORT}) inside LiveBrowser. Start your preview server on a different port such as 4173, 3000, or 5173.", "image": None})
                         continue
                     p = ensure_page(headless=False)
                     p.goto(u, wait_until="domcontentloaded", timeout=25000)
@@ -1157,7 +1157,7 @@ class LiveBrowser:
                         url = "https://" + url
                     parsed_u = urllib.parse.urlparse(url)
                     if parsed_u.hostname in ("127.0.0.1", "localhost", "::1") and parsed_u.port == PORT:
-                        res_q.put({"text": "ERROR: [Security] Refused to open Madrigal's own UI inside LiveBrowser.", "image": None})
+                        res_q.put({"text": f"ERROR: [Security] Refused to open Madrigal's own UI (port {PORT}) inside LiveBrowser. Start your preview server on a different port such as 4173, 3000, or 5173.", "image": None})
                         continue
                     if parsed_u.hostname == "169.254.169.254":
                         res_q.put({"text": "ERROR: [Security] Cloud metadata endpoint blocked.", "image": None})
@@ -3079,17 +3079,40 @@ def match_skills(query_text, limit=2):
     if any(k in q_low for k in ("code", "fix", "bug", "feature", "refactor", "build", "implement", "edit", "game", "app")):
         intent_boosts["autonomous-coder"] = 3
 
+    is_web_query = any(k in q_low for k in ("website", "web app", "landing page", "frontend", "css", "tailwind", "html", "ui", "ux", "navbar", "hero", "dashboard", "portfolio", "responsive", "component"))
+    wants_video = any(k in q_low for k in ("video", "film", "movie", "cinema", "remotion", "youtube", "tiktok", "shorts", "podcast", "audio edit", "montage", "storyboard"))
+    off_domain_video_terms = ("video", "film", "director", "remotion", "podcast", "youtube", "tiktok", "shorts", "movie", "cinema")
+    # Vendor/platform/framework-specific skills must NEVER auto-trigger unless the user explicitly mentions that platform
+    vendor_gates = (
+        "netlify", "vercel", "cloudflare", "aws", "azure", "gcp", "firebase", "supabase",
+        "shopify", "odoo", "stripe", "twilio", "slack", "discord", "telegram", "notion",
+        "jira", "linear", "hubspot", "salesforce", "wordpress", "expo", "flutter", "swiftui",
+        "android", "ios", "macos", "godot", "unity", "unreal", "minecraft", "kubernetes",
+        "k8s", "terraform", "helm", "istio", "grafana", "prometheus", "datadog", "sentry",
+        "posthog", "clerk", "neon", "convex", "drizzle", "prisma", "rails", "django",
+        "laravel", "nestjs", "angular", "svelte", "astro", "nuxt", "remotion", "threejs",
+        "gsap", "figma", "canva", "obsidian", "n8n", "zapier", "apify", "kling", "huggingface",
+        "colab", "makepad", "avalonia", "webflow", "airtable", "clickup", "asana", "trello",
+    )
+
     scored = []
     local_custom = {"ctf-solver", "autonomous-coder", "cybersecurity-specialist", "web-sec-audit-ir", "ctf-crypto", "ctf-re-forensics"}
     for sid, info in idx.items():
+        sid_low = sid.lower()
         overlap = len(q_toks & info["tokens"])
         boost = intent_boosts.get(sid, 0)
-        if overlap < 2 and sid.lower() not in q_low and boost < 3:
+        if is_web_query and not wants_video and any(t in sid_low for t in off_domain_video_terms):
             continue
-        score = overlap + boost + (3 if sid.lower() in q_low else 0) + (2 if sid in local_custom and overlap >= 1 else 0)
-        scored.append((score, sid, info))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [x[2] for x in scored[:limit]]
+        # Gate vendor/platform skills behind explicit mention in user prompt
+        sid_parts = set(re.split(r"[-_]", sid_low))
+        if any(v in sid_parts and v not in q_low for v in vendor_gates):
+            continue
+        if overlap < 2 and sid_low not in q_low and boost < 3:
+            continue
+        score = overlap + boost + (3 if sid_low in q_low else 0) + (2 if sid in local_custom and overlap >= 1 else 0)
+        scored.append((score, boost, overlap, sid, info))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return [{**x[4], "_score": x[0], "_boost": x[1], "_overlap": x[2]} for x in scored[:limit]]
 
 
 def build_auto_skills_block(query_text, explicit_skill=None):
@@ -3101,23 +3124,28 @@ def build_auto_skills_block(query_text, explicit_skill=None):
     if cfg.get("auto_skills") is False:
         return ""
     q_low = (query_text or "").lower()
-    # Strict prompt-noise gate: only auto-inject at most 1 skill when it's a genuinely high-signal match
-    # (never dump 6k+ chars of generic coding boilerplate into every turn).
-    matched = match_skills(query_text, limit=1)
+    # Strict prompt-noise gate: auto-inject at most 1 genuinely high-signal skill
+    # (honor strong intent boosts >= 4 so domain skills like frontend-design don't get dropped on low literal overlap).
+    matched = match_skills(query_text, limit=5)
     if not matched:
         return ""
-    info = matched[0]
-    sid = info.get("id") if isinstance(info, dict) else str(info)
     idx = load_skills_index()
     q_toks = {w for w in re.findall(r"[a-z0-9]{3,}", q_low) if w not in _STOP_WORDS}
-    overlap = len(q_toks & idx.get(sid, {}).get("tokens", set()))
-    exact_hit = sid.lower() in q_low
-    if not exact_hit and overlap < 2:
+    chosen = None
+    for info in matched:
+        sid = info.get("id") if isinstance(info, dict) else str(info)
+        overlap = info.get("_overlap") if isinstance(info, dict) and "_overlap" in info else len(q_toks & idx.get(sid, {}).get("tokens", set()))
+        boost = int(info.get("_boost", 0)) if isinstance(info, dict) else 0
+        exact_hit = sid.lower() in q_low
+        if exact_hit or boost >= 4 or overlap >= 2:
+            chosen = sid
+            break
+    if not chosen:
         return ""
-    body = get_skill_body(sid, 1600)
+    body = get_skill_body(chosen, 1600)
     if not body:
         return ""
-    return f"\n\n[Auto-Triggered Skill: {sid}]\n{body}"
+    return f"\n\n[Auto-Triggered Skill: {chosen}]\n{body}"
 
 
 def ensure_mcp_config():
@@ -4284,10 +4312,33 @@ def _auto_run_tests(workdir, target="", timeout=60):
         else:
             cmd = [sys.executable, "-m", "unittest", "discover"]
             label = "unittest"
+    else:
+        for test_sub in ("tests", "test"):
+            sub_dir = os.path.join(wd, test_sub)
+            if os.path.isdir(sub_dir):
+                try:
+                    has_py_tests = any(
+                        (fn.startswith("test_") or fn.endswith("_test.py")) and fn.endswith(".py")
+                        for fn in os.listdir(sub_dir)
+                    )
+                except OSError:
+                    has_py_tests = False
+                if has_py_tests:
+                    if shutil.which("pytest"):
+                        cmd = ["pytest", "-q", "--tb=short", test_sub]
+                        label = "pytest"
+                    else:
+                        cmd = [sys.executable, "-m", "unittest", "discover", "-s", test_sub]
+                        label = "unittest"
+                    break
     if not cmd:
         return "No test runner auto-detected in workspace (checked pytest/unittest, vitest/npm test, cargo test, go test). Use run_command to run a custom test command."
     try:
-        p = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, timeout=t_sec, creationflags=no_win)
+        run_env = os.environ.copy()
+        if label in ("pytest", "unittest"):
+            prev_pp = run_env.get("PYTHONPATH", "")
+            run_env["PYTHONPATH"] = wd + (os.pathsep + prev_pp if prev_pp else "")
+        p = subprocess.run(cmd, cwd=wd, env=run_env, capture_output=True, text=True, timeout=t_sec, creationflags=no_win)
         out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
         status = "PASS" if p.returncode == 0 else "FAIL"
         mapped_note = f" (mapped {raw_tgt} -> {tgt})" if (raw_tgt and tgt and tgt != raw_tgt) else ""
@@ -4442,11 +4493,14 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
     if mode == "chat" and name in ("write_file", "edit_file", "apply_patch", "move_file", "delete_file", "run_command", "run_linux_command", "download_url", "read_file", "list_files", "search_text", "find_files", "repo_map", "find_references"):
         return f"ERROR: [Chat Mode] Tool `{name}` is only available in Agent/Plan mode.", {}
     # Security boundary: keep ALL file-mutating AND file-reading tools inside the active workspace
-    # and never allow reading/writing Madrigal's secret config.json or internal data directory.
+    # and never allow reading/writing Madrigal's secret config.json or internal data directory
+    # (except read-only access to THIS session's own spooled scratchpad files under DATA_DIR/scratch/<sid>/).
     if name in ("write_file", "edit_file", "delete_file", "move_file", "download_url", "read_file", "list_files", "search_text", "find_files", "repo_map", "find_references"):
         check_paths = [args.get("path"), args.get("src"), args.get("dst")]
         cfg_real = os.path.realpath(os.path.abspath(CONFIG_PATH))
         data_real = os.path.realpath(os.path.abspath(DATA_DIR))
+        safe_sid = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(sid or "")) if sid else ""
+        session_scratch_real = os.path.realpath(os.path.abspath(os.path.join(DATA_DIR, "scratch", safe_sid))) if safe_sid else ""
         for cp in check_paths:
             if not cp:
                 continue
@@ -4455,6 +4509,13 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             except ValueError as ve:
                 return f"ERROR: [Security] {ve}", {}
             rp_real = os.path.realpath(os.path.abspath(rp))
+            is_own_scratch_read = (
+                name == "read_file"
+                and bool(session_scratch_real)
+                and rp_real.startswith(session_scratch_real + os.sep)
+            )
+            if is_own_scratch_read:
+                continue
             if rp_real == cfg_real or rp_real.startswith(data_real + os.sep):
                 return "ERROR: [Security] Refused to access protected Madrigal config/data files.", {}
             if not _is_within_workdir(rp, workdir):
@@ -4651,25 +4712,67 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
         if name == "web_search":
             q = (args.get("query") or "").strip()
             limit = max(1, min(10, int(args.get("max_results") or 6)))
-            search_url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q)
-            req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, context=get_ssl_context(), timeout=20) as r:
-                page = r.read(500_000).decode("utf-8", errors="replace")
+            if not q:
+                return "ERROR: web_search requires a non-empty query.", {}
+            search_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
             results = []
-            for m in re.finditer(r"<a[^>]+href=['\"]([^'\"]+)['\"][^>]+class=['\"]result-link['\"][^>]*>([\s\S]*?)</a>", page):
-                href = html_mod.unescape(m.group(1))
-                title = html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
-                if "uddg=" in href:
-                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
-                    if qs.get("uddg"):
-                        href = qs["uddg"][0]
-                tail = page[m.end():m.end() + 900]
-                sm = re.search(r"class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", tail)
-                snip = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", sm.group(1) if sm else ""))).strip()[:240]
-                results.append(f"{len(results)+1}. {title}\n   URL: {href}\n   {snip}")
-                if len(results) >= limit:
+
+            def _parse_ddg_links(html_text, link_pat, snip_pat):
+                found = []
+                for m in re.finditer(link_pat, html_text, re.I):
+                    href = html_mod.unescape(m.group(1))
+                    title = html_mod.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+                    if "uddg=" in href:
+                        qs = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+                        if qs.get("uddg"):
+                            href = qs["uddg"][0]
+                    if not href.startswith(("http://", "https://")):
+                        continue
+                    tail = html_text[m.end():m.end() + 1200]
+                    sm = re.search(snip_pat, tail, re.I)
+                    snip = re.sub(r"\s+", " ", html_mod.unescape(re.sub(r"<[^>]+>", "", sm.group(1) if sm else ""))).strip()[:240]
+                    found.append(f"{len(found)+1}. {title}\n   URL: {href}\n   {snip}")
+                    if len(found) >= limit:
+                        break
+                return found
+
+            # 1) DuckDuckGo HTML / Lite endpoints (stop immediately if HTTP 202 / bot challenge is returned)
+            bot_challenged = False
+            for ep_url, l_pat, s_pat in (
+                (
+                    "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q),
+                    r"<a[^>]+class=['\"][^'\"]*result__a[^'\"]*['\"][^>]+href=['\"]([^'\"]+)['\"][^>]*>([\s\S]*?)</a>",
+                    r"class=['\"][^'\"]*result__snippet[^'\"]*['\"][^>]*>([\s\S]*?)</(?:a|div|span)>",
+                ),
+                (
+                    "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(q),
+                    r"<a[^>]+href=['\"]([^'\"]+)['\"][^>]+class=['\"]result-link['\"][^>]*>([\s\S]*?)</a>",
+                    r"class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>",
+                ),
+            ):
+                if results or bot_challenged:
                     break
-            return "\n\n".join(results) or "No results found.", {}
+                try:
+                    req = urllib.request.Request(ep_url, headers=search_headers)
+                    with urllib.request.urlopen(req, context=get_ssl_context(), timeout=12) as r:
+                        status = getattr(r, "status", 200)
+                        page = r.read(500_000).decode("utf-8", errors="replace")
+                    if status == 202 or "anomaly" in page.lower() or "bots use duckduckgo" in page.lower():
+                        bot_challenged = True
+                        break
+                    results = _parse_ddg_links(page, l_pat, s_pat)
+                except Exception:
+                    continue
+
+            if results:
+                return "\n\n".join(results), {}
+            if bot_challenged:
+                return "Web search temporarily rate-limited by DuckDuckGo (bot check). Do NOT retry web_search — proceed without external search (e.g. build self-contained assets or use fetch_url on a known URL).", {}
+            return "No results found.", {}
 
         if name == "fetch_url":
             u = (args.get("url") or "").strip()
@@ -5250,9 +5353,9 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             sys_text += (
                 "\n\n[Execution Speed & Live Browser Rule]\n"
                 "- Batch independent read_file/write_file/edit_file calls in parallel in one turn instead of 1 file per turn.\n"
+                "- Keep static HTML/CSS/JS clean and concise (prefer crisp modular files over bloated >25 KB monoliths; avoid `python -c`/`node -e` one-liners under auto_safe — use `node --check` or safe scripts).\n"
                 "- For TypeScript/Next.js/Vite projects, run `npx tsc --noEmit` first (fast, lists ALL type errors at once) and fix them in one batch before running `npm run build`.\n"
-                "- Whenever the user asks to open, browse, preview, or run a website/URL — OR right after starting a local dev server "
-                "(e.g. http://localhost:PORT) — IMMEDIATELY call `browser_action(action='open', url=...)` so the split-screen browser auto-opens live. Never tell the user to open the URL manually."
+                f"- Never start local preview servers on port {PORT} (reserved by Madrigal) — use port 4173, 3000, or 5173. Immediately call `browser_action(action='open', url=...)` after starting a dev server or when asked to preview a site."
             )
     else:
         sys_text += (
@@ -5286,6 +5389,16 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         if msgs and msgs[-1].get("role") == "user" and msgs[-1].get("images") and msgs[-1].get("hidden_obs"):
             keep_imgs.add(len(msgs) - 1)
 
+    # Pre-scan succeeded tool_call_ids and last assistant index so we can prune bulky already-written write_file/apply_patch args
+    succeeded_tc_ids = set()
+    last_assistant_idx = -1
+    for i, m in enumerate(msgs):
+        if m.get("role") == "assistant":
+            last_assistant_idx = i
+        elif m.get("role") == "tool" and m.get("tool_call_id"):
+            if not _is_tool_failure(str(m.get("content") or "")):
+                succeeded_tc_ids.add(m["tool_call_id"])
+
     for idx, m in enumerate(msgs):
         role = m.get("role")
         if role == "user":
@@ -5316,15 +5429,30 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             a_content = m.get("content", "")
             raw_tcs = [tc for tc in (m.get("tool_calls") or []) if tc.get("function", {}).get("name") in allowed]
             tcs = []
+            is_older_turn = (idx < last_assistant_idx)
             for tc in raw_tcs:
                 tc_copy = dict(tc)
                 fn_copy = dict(tc.get("function") or {})
+                fn_name = fn_copy.get("name") or ""
                 arg_str = fn_copy.get("arguments") or "{}"
                 if not isinstance(arg_str, str):
                     arg_str = json.dumps(arg_str, ensure_ascii=False)
                 else:
                     try:
-                        json.loads(arg_str)
+                        parsed_a = json.loads(arg_str)
+                        # Prune already-written bulky file contents from older turns (cuts 60-85% redundant input tokens!)
+                        if is_older_turn and tc.get("id") in succeeded_tc_ids and isinstance(parsed_a, dict):
+                            if fn_name == "write_file" and isinstance(parsed_a.get("content"), str) and len(parsed_a["content"]) > 1200:
+                                parsed_a = {
+                                    "path": parsed_a.get("path", ""),
+                                    "content": f"[pruned: {len(parsed_a['content'])} chars already written to {parsed_a.get('path', 'disk')} — call read_file if needed]",
+                                }
+                                arg_str = json.dumps(parsed_a, ensure_ascii=False)
+                            elif fn_name == "apply_patch" and isinstance(parsed_a.get("patch"), str) and len(parsed_a["patch"]) > 1500:
+                                parsed_a = {
+                                    "patch": f"[pruned: {len(parsed_a['patch'])} char patch already applied to disk — call read_file if needed]",
+                                }
+                                arg_str = json.dumps(parsed_a, ensure_ascii=False)
                     except Exception:
                         arg_str = json.dumps({"_malformed_args": arg_str[:400]}, ensure_ascii=False)
                 fn_copy["arguments"] = arg_str
@@ -5475,7 +5603,46 @@ def _filter_payload_by_capabilities(payload, cfg):
     return payload
 
 
-def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=None):
+_LLM_CONN_POOL = {}
+_LLM_CONN_LOCK = threading.Lock()
+
+
+def _checkout_llm_conn(is_https, host, port, timeout):
+    key = (is_https, host, port)
+    with _LLM_CONN_LOCK:
+        bucket = _LLM_CONN_POOL.get(key)
+        while bucket:
+            c, ts = bucket.pop()
+            if (time.time() - ts) < 45.0 and getattr(c, "sock", None) is not None:
+                try:
+                    c.timeout = timeout
+                    c.sock.settimeout(timeout)
+                    return c, True
+                except OSError:
+                    _close_conn(c)
+            else:
+                _close_conn(c)
+    c = (
+        http.client.HTTPSConnection(host, port, timeout=timeout, context=get_ssl_context())
+        if is_https
+        else http.client.HTTPConnection(host, port, timeout=timeout)
+    )
+    return c, False
+
+
+def _return_llm_conn(is_https, host, port, conn):
+    if conn is None or getattr(conn, "sock", None) is None:
+        return
+    key = (is_https, host, port)
+    with _LLM_CONN_LOCK:
+        bucket = _LLM_CONN_POOL.setdefault(key, [])
+        if len(bucket) < 4:
+            bucket.append((conn, time.time()))
+        else:
+            _close_conn(conn)
+
+
+def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=None, on_tool_progress=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     parsed = urllib.parse.urlparse(url)
     host = parsed.hostname or "127.0.0.1"
@@ -5547,32 +5714,41 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
         hdrs = _provider_headers(cfg, {
             "Content-Type": "application/json",
             "Content-Length": str(len(b)),
-            "Connection": "close",
+            "Connection": "keep-alive",
         })
-        c = http.client.HTTPSConnection(host, port, timeout=req_timeout, context=get_ssl_context()) if is_https else http.client.HTTPConnection(host, port, timeout=req_timeout)
-        if on_conn:
-            on_conn(c)
-        if cancel_event.is_set():
-            _close_conn(c)
-            return None, None
-        c.request("POST", req_path, body=b, headers=hdrs)
-        if c.sock is not None:
-            wait_deadline = time.time() + float(req_timeout)
-            while not cancel_event.is_set():
-                if time.time() > wait_deadline:
-                    raise TimeoutError(f"LLM response timed out after {req_timeout}s")
-                try:
-                    ready, _, _ = select.select([c.sock], [], [], 0.25)
-                except (OSError, ValueError):
-                    if cancel_event.is_set():
-                        return None, None
-                    raise
-                if ready:
-                    break
-        if cancel_event.is_set():
-            return None, None
-        r = c.getresponse()
-        return c, r
+        for attempt_conn in range(2):
+            c, reused = _checkout_llm_conn(is_https, host, port, req_timeout)
+            if on_conn:
+                on_conn(c)
+            if cancel_event.is_set():
+                _close_conn(c)
+                return None, None
+            try:
+                c.request("POST", req_path, body=b, headers=hdrs)
+                if c.sock is not None:
+                    wait_deadline = time.time() + float(req_timeout)
+                    while not cancel_event.is_set():
+                        if time.time() > wait_deadline:
+                            raise TimeoutError(f"LLM response timed out after {req_timeout}s")
+                        try:
+                            ready, _, _ = select.select([c.sock], [], [], 0.25)
+                        except (OSError, ValueError):
+                            if cancel_event.is_set():
+                                return None, None
+                            raise
+                        if ready:
+                            break
+                if cancel_event.is_set():
+                    _close_conn(c)
+                    return None, None
+                r = c.getresponse()
+                return c, r
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, http.client.CannotSendRequest, ConnectionResetError, BrokenPipeError):
+                _close_conn(c)
+                if reused and attempt_conn == 0 and not cancel_event.is_set():
+                    continue
+                raise
+        return None, None
 
     preset_needs_key = any(p["id"] == (cfg.get("provider") or "").lower() and p.get("needs_key") for p in PROVIDER_PRESETS)
     if preset_needs_key and not (cfg.get("api_key") or "").strip():
@@ -5627,29 +5803,58 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
                 raise
             return "", "", [], None
 
+    stream_clean_eof = False
     try:
-
+        # Keep socket timeout at full idle budget (90s) and poll readiness with select() instead of
+        # a 1s socket timeout — in Python 3.12+/3.13+, any TimeoutError on HTTPResponse.readline()
+        # permanently poisons SocketIO ("OSError: cannot read from timed out object").
         if conn.sock is not None:
             try:
-                conn.sock.settimeout(1.0)
+                conn.sock.settimeout(90.0)
             except OSError:
                 pass
         idle_deadline = time.time() + 90.0
+        last_ui_emit = 0.0
+        last_tool_emit = 0.0
+        dirty_text = False
+        tc_arg_chars = 0
+        c_chars = 0
+        r_chars = 0
         while not cancel_event.is_set():
-            try:
-                raw_line = resp.readline()
-            except socket.timeout:
-                if time.time() > idle_deadline:
-                    raise TimeoutError("LLM stream stalled for 90s")
-                continue
+            # Wait for socket readability (or buffered SSL bytes) in 0.25s slices so cancel stays instant
+            sock_obj = getattr(conn, "sock", None)
+            has_pending = bool(sock_obj is not None and hasattr(sock_obj, "pending") and sock_obj.pending() > 0)
+            if not has_pending and sock_obj is not None:
+                # Also check if resp.fp already has buffered bytes in its BufferedReader
+                fp_buf = getattr(resp, "fp", None)
+                has_buf = bool(fp_buf is not None and hasattr(fp_buf, "peek") and getattr(resp, "chunk_left", 0))
+                if not has_buf:
+                    try:
+                        ready, _, _ = select.select([sock_obj], [], [], 0.25)
+                    except (OSError, ValueError):
+                        if cancel_event.is_set():
+                            break
+                        raise
+                    if not ready:
+                        if time.time() > idle_deadline:
+                            raise TimeoutError("LLM stream stalled for 90s")
+                        continue
+            raw_line = resp.readline()
             idle_deadline = time.time() + 90.0
             if not raw_line:
+                stream_clean_eof = True
                 break
             line = raw_line.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                try:
+                    # Drain any trailing chunk terminator so keep-alive socket is clean
+                    resp.read()
+                except Exception:
+                    pass
+                stream_clean_eof = True
                 break
             try:
                 j = json.loads(data)
@@ -5658,21 +5863,24 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
             if j.get("timings", {}).get("predicted_per_second"):
                 tps = float(j["timings"]["predicted_per_second"])
             delta = (j.get("choices") or [{}])[0].get("delta") or {}
-            changed = False
             if delta.get("reasoning_content"):
-                reasoning_parts.append(delta["reasoning_content"])
-                changed = True
+                rc = delta["reasoning_content"]
+                reasoning_parts.append(rc)
+                r_chars += len(rc)
+                dirty_text = True
             if delta.get("content"):
-                content_parts.append(delta["content"])
-                changed = True
-            if changed:
+                cc = delta["content"]
+                content_parts.append(cc)
+                c_chars += len(cc)
+                dirty_text = True
+            now = time.time()
+            if dirty_text and (now - last_ui_emit) >= 0.06:
                 cur_c = "".join(content_parts)
                 cur_r = "".join(reasoning_parts)
-                est_tps = tps
-                if not est_tps:
-                    dt = max(0.25, time.time() - t_start)
-                    est_tps = round(((len(cur_c) + len(cur_r)) / 4.0) / dt, 1)
+                est_tps = tps or round(((c_chars + r_chars + tc_arg_chars) / 4.0) / max(0.25, now - t_start), 1)
                 on_chunk(cur_c, cur_r, est_tps)
+                last_ui_emit = now
+                dirty_text = False
             for tc in delta.get("tool_calls") or []:
                 tc_id = tc.get("id")
                 raw_idx = tc.get("index")
@@ -5709,14 +5917,44 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
                     elif tc_id is None and fn_name not in slot["function"]["name"]:
                         slot["function"]["name"] += fn_name
                 if fn.get("arguments"):
-                    slot["function"]["arguments"] += fn["arguments"]
+                    arg_chunk = fn["arguments"]
+                    slot["function"]["arguments"] += arg_chunk
+                    tc_arg_chars += len(arg_chunk)
+                if on_tool_progress and (now - last_tool_emit) >= 0.2:
+                    est_tps = tps or round(((c_chars + r_chars + tc_arg_chars) / 4.0) / max(0.25, now - t_start), 1)
+                    active_fn = slot["function"]["name"] or "tool"
+                    # Extract target filename if streaming write_file/edit_file for crisp live status
+                    path_hint = ""
+                    if active_fn in ("write_file", "edit_file"):
+                        pm = re.search(r'"path"\s*:\s*"([^"]{1,80})"', slot["function"]["arguments"][:300])
+                        if pm:
+                            path_hint = os.path.basename(pm.group(1).replace("\\", "/"))
+                    on_tool_progress(active_fn, path_hint, len(slot["function"]["arguments"]), est_tps)
+                    last_tool_emit = now
+        if dirty_text:
+            cur_c = "".join(content_parts)
+            cur_r = "".join(reasoning_parts)
+            est_tps = tps or round(((c_chars + r_chars + tc_arg_chars) / 4.0) / max(0.25, time.time() - t_start), 1)
+            on_chunk(cur_c, cur_r, est_tps)
+        if not tps and (c_chars + r_chars + tc_arg_chars) > 0:
+            tps = round(((c_chars + r_chars + tc_arg_chars) / 4.0) / max(0.25, time.time() - t_start), 1)
     except (OSError, http.client.HTTPException):
         if not cancel_event.is_set():
             raise
     finally:
         if on_conn:
             on_conn(None)
-        _close_conn(conn)
+        can_reuse = (
+            stream_clean_eof
+            and not cancel_event.is_set()
+            and resp is not None
+            and not getattr(resp, "will_close", True)
+            and getattr(resp, "isclosed", lambda: True)()
+        )
+        if can_reuse:
+            _return_llm_conn(is_https, host, port, conn)
+        else:
+            _close_conn(conn)
 
     fc = "".join(content_parts)
     fr = "".join(reasoning_parts)
@@ -6059,6 +6297,19 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     if sid in JOBS:
                         JOBS[sid]["conn"] = conn
 
+            def on_tool_progress(fn_name, path_hint, arg_bytes, est_tps):
+                with JOBS_LOCK:
+                    if sid in JOBS:
+                        kb = f"{arg_bytes / 1024:.1f} KB" if arg_bytes >= 1024 else f"{arg_bytes} B"
+                        if fn_name == "write_file" and path_hint:
+                            JOBS[sid]["detail"] = f"Writing {path_hint} ({kb})..."
+                        elif fn_name == "edit_file" and path_hint:
+                            JOBS[sid]["detail"] = f"Editing {path_hint} ({kb})..."
+                        else:
+                            JOBS[sid]["detail"] = f"Preparing {fn_name} ({kb})..."
+                        if est_tps:
+                            JOBS[sid]["live_tps"] = est_tps
+
             acquired = acquire_llm_slot(sid, cancel)
             if not acquired:
                 break
@@ -6134,7 +6385,14 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         # Default lazy MCP keeps context lean; set mcp_eager_tools=true in config.json for legacy eager mode
                         base_tools = _tools_for_mode(mode)
                         active_tools = list(base_tools) + (MCP_MANAGER.get_openai_tools() if cfg.get("mcp_eager_tools") else [])
-                        content, reasoning, tool_calls, tps = stream_llm_turn(cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn)
+                        # Adaptive reasoning effort: preserve configured high effort on turn 0, plan mode, or after any failure;
+                        # step down to medium on routine follow-up turns so simple edit/server/browser calls don't stall for 6-8s.
+                        turn_cfg = cfg
+                        base_effort = (cfg.get("reasoning_effort") or "medium").strip().lower()
+                        if mode == "agent" and base_effort == "high" and step >= 1 and repeat_fail_count == 0 and stall_streak == 0:
+                            turn_cfg = dict(cfg)
+                            turn_cfg["reasoning_effort"] = "medium"
+                        content, reasoning, tool_calls, tps = stream_llm_turn(turn_cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn, on_tool_progress=on_tool_progress)
                         last_ctx_err = None
                         break
                     except LLMHTTPError as he:
@@ -6222,13 +6480,16 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         except Exception as exc:
                             prefetched[idx] = (f"ERROR: {type(exc).__name__}: {exc}", {})
 
+            step_stalled = False
+            step_had_progress = False
+            session_dirty = False
             for tc_idx, (tc, fn, fn_args, parse_err) in enumerate(parsed_calls):
                 if cancel.is_set():
                     break
                 if parse_err:
                     t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": {}, "content": parse_err, "ts": datetime.datetime.now().isoformat()}
                     session["messages"].append(t_msg)
-                    save_session(session)
+                    session_dirty = True
                     continue
                 with JOBS_LOCK:
                     JOBS[sid]["detail"] = f"Running {fn}..."
@@ -6236,6 +6497,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 if fn == "update_plan" and isinstance(fn_args.get("steps"), list):
                     session["plan"] = fn_args["steps"]
                     save_session(session)
+                    session_dirty = False
                 if fn in ("write_file", "edit_file", "apply_patch", "delete_file", "move_file"):
                     if fn == "apply_patch":
                         read_cache.clear()
@@ -6247,7 +6509,19 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                                     read_cache.pop(ck, None)
                 fail_sig = (fn, json.dumps(fn_args, sort_keys=True))
                 cmd_norm = re.sub(r"\s+", " ", str(fn_args.get("command") or "")).strip()
-                action_key = (fn, str(fn_args.get("action") or fn_args.get("url") or fn_args.get("path") or cmd_norm), str(fn_args.get("element_id") or fn_args.get("selector") or ""))
+                primary_target = (
+                    fn_args.get("action")
+                    or fn_args.get("url")
+                    or fn_args.get("path")
+                    or fn_args.get("query")
+                    or fn_args.get("pattern")
+                    or fn_args.get("symbol")
+                    or fn_args.get("name")
+                    or fn_args.get("target")
+                    or fn_args.get("task_id")
+                    or cmd_norm
+                )
+                action_key = (fn, str(primary_target), str(fn_args.get("element_id") or fn_args.get("selector") or ""))
                 read_key = None
                 if fn == "read_file" and fn_args.get("path"):
                     read_key = (resolve_path(fn_args["path"], workdir), int(fn_args.get("start_line") or 1), int(fn_args.get("end_line") or 0))
@@ -6322,7 +6596,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         last_fail_sig = fail_sig
                         repeat_fail_count = 1
                     if repeat_fail_count >= 2:
-                        stall_streak += 1
+                        step_stalled = True
                         result += (
                             "\n\n[Loop Breaker]: This exact tool call just failed "
                             f"{repeat_fail_count} times in a row. Do NOT retry it unchanged — "
@@ -6332,27 +6606,27 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     last_fail_sig = None
                     repeat_fail_count = 0
                     if recent_tool_sigs[-4:].count(fail_sig) >= 2:
-                        stall_streak += 1
+                        step_stalled = True
                         result += (
                             "\n\n[Loop Breaker]: You just repeated this EXACT tool call with the same arguments. "
                             "Stop repeating it — synthesize what you already learned or change strategy."
                         )
                     elif recent_tool_actions[-6:].count(action_key) >= 3:
-                        stall_streak += 1
+                        step_stalled = True
                         result += (
                             f"\n\n[Loop Breaker]: You have called `{fn}` with the same action/target 3+ times recently "
                             "with no clear progress. Pause, step back, inspect root cause, or switch approach."
                         )
                     elif fn == "browser_action" and same_url_browser_streak >= 10:
-                        stall_streak += 1
+                        step_stalled = True
                         result += (
                             f"\n\n[Loop Breaker — Page Stagnation]: You have run {same_url_browser_streak} consecutive browser actions "
                             f"on `{last_browser_url}` without navigating or completing the workflow. "
                             "Stop clicking blindly — analyze what is blocking progress, use another tool (e.g. fetch_url/run_command), or move on."
                         )
                     else:
-                        stall_streak = 0
-                if zero_think_streak >= 3 and stall_streak >= 1 and tc_idx == len(tool_calls) - 1:
+                        step_had_progress = True
+                if zero_think_streak >= 3 and step_stalled and tc_idx == len(tool_calls) - 1:
                     result += (
                         "\n\n[Reflection Required]: You are repeating stalled tool calls with zero explanation. "
                         "Pause, inspect the exact root cause, and change strategy before your next tool call."
@@ -6376,11 +6650,17 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         "hidden_obs": True,
                         "ts": datetime.datetime.now().isoformat(),
                     })
+                session_dirty = True
+            if session_dirty:
                 save_session(session)
+            if step_stalled and not step_had_progress:
+                stall_streak += 1
+            elif step_had_progress:
+                stall_streak = 0
             if _drain_queued_user_msgs(session):
                 stall_streak = 0
             step += 1
-            if stall_streak >= 2:
+            if stall_streak >= 3:
                 break
 
         # If the agent hit max_steps or stalled while still calling tools, force one clean final answer with tools disabled

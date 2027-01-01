@@ -162,6 +162,8 @@ def main():
         return
     if hasattr(madrigal_app, "_housekeep_data_dir"):
         threading.Thread(target=madrigal_app._housekeep_data_dir, daemon=True, name="madrigal-housekeep").start()
+    if hasattr(madrigal_app, "load_skills_index"):
+        threading.Thread(target=madrigal_app.load_skills_index, daemon=True, name="madrigal-skills-warm").start()
     server, port = bind_and_start_backend()
     base_url = f"http://127.0.0.1:{port}"
     # Server exchanges ?token= once into an HttpOnly; SameSite=Strict cookie and 303-redirects to /
