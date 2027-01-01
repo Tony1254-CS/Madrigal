@@ -5570,7 +5570,7 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
     tc_order, tc_id_to_key = 0, {}
     last_tc_key = None
     t_start = time.time()
-    max_retries = 2
+    max_retries = 4
     for _try in range(max_retries + 1):
         try:
             conn, resp = _do_request(payload)
@@ -5588,11 +5588,17 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
                 else:
                     raise LLMHTTPError(resp.status, err_body)
             if resp.status in (429, 502, 503, 504) and _try < max_retries and not cancel_event.is_set():
+                retry_hdr = resp.getheader("Retry-After") or ""
                 err_body = resp.read().decode("utf-8", errors="replace")
                 _close_conn(conn)
                 conn = None
-                wait_s = min(8.0, 1.5 * (2 ** _try))
-                time.sleep(wait_s)
+                try:
+                    wait_s = max(1.0, min(15.0, float(retry_hdr.strip())))
+                except Exception:
+                    wait_s = min(12.0, 2.0 * (2 ** _try))
+                end_wait = time.time() + wait_s
+                while time.time() < end_wait and not cancel_event.is_set():
+                    time.sleep(0.25)
                 continue
             if resp.status >= 400:
                 err_body = resp.read().decode("utf-8", errors="replace")
@@ -5601,7 +5607,7 @@ def stream_llm_turn(cfg, messages, tools_list, cancel_event, on_chunk, on_conn=N
         except (OSError, http.client.HTTPException):
             _close_conn(conn)
             conn = None
-            if _try < max_retries and not cancel_event.is_set():
+            if _try < 2 and not cancel_event.is_set():
                 time.sleep(1.5 * (2 ** _try))
                 continue
             if not cancel_event.is_set():
@@ -5732,14 +5738,48 @@ PERSONAS = {
 }
 
 
+def _build_swarm_session_context(session, workdir):
+    """Build compact session history + repo map so Swarm roles NEVER forget the original task on follow-ups like 'finish'."""
+    parts = []
+    msgs = (session or {}).get("messages") or []
+    user_msgs = [
+        str(m.get("content") or "").strip()
+        for m in msgs
+        if m.get("role") == "user" and not m.get("hidden_obs") and str(m.get("content") or "").strip()
+    ]
+    # Include the first substantive user prompt (the original goal) + recent user turns
+    primary_goal = next((u for u in user_msgs if len(u) >= 15), user_msgs[0] if user_msgs else "")
+    if primary_goal:
+        parts.append(f"[Original Project Goal]\n{primary_goal[:1800]}")
+    if len(user_msgs) > 1:
+        recent_u = [u[:220] for u in user_msgs[-5:] if u != primary_goal]
+        if recent_u:
+            parts.append("[Recent User Follow-ups]\n" + "\n".join(f"- {u}" for u in recent_u))
+    # Include latest substantive assistant summary (skip empty/no-output swarm stubs)
+    asst_notes = [
+        str(m.get("content") or "").strip()
+        for m in msgs
+        if m.get("role") == "assistant" and not m.get("tool_calls")
+        and "(no output)" not in str(m.get("content") or "")
+        and len(str(m.get("content") or "").strip()) > 60
+    ]
+    if asst_notes:
+        parts.append(f"[Latest Progress Summary]\n{asst_notes[-1][:1800]}")
+    if workdir and os.path.isdir(workdir):
+        rm = build_repo_map(workdir, max_chars=1600)
+        if rm and not rm.startswith("("):
+            parts.append(f"[Current Workspace Repo Map — do not blindly re-list every folder]\n{rm}")
+    return "\n\n".join(parts)
+
+
 def run_swarm_job(sid, task, workdir):
-    """Multi-agent Swarm: Architect -> Builder -> Critic -> Synthesizer (all saved in session JSON)."""
+    """Multi-agent Swarm: Architect -> Builder -> Critic -> Synthesizer (with full session memory & preset prompt)."""
     cfg = load_config()
     cancel = threading.Event()
     roles = [
-        ("Architect", "Plan the exact approach, key files/risks, and concrete steps. Do NOT edit files. Keep it crisp and technical."),
-        ("Builder", "Execute the plan or draft the concrete solution/code/research using tools as needed. Be thorough and verify outputs."),
-        ("Critic", "Audit what the Architect and Builder produced for bugs, security risks, edge cases, and missing verification. Suggest concrete fixes."),
+        ("Architect", "Plan the exact approach, key files/risks, and concrete remaining steps. Do NOT edit files. Use the provided Repo Map instead of blindly re-listing every directory. Keep it crisp and technical."),
+        ("Builder", "Execute the plan completely using tools (write_file, edit_file, run_command, run_tests, browser_action). Ship complete production code with zero stubs, verify builds/tests pass, and launch the live browser when building web apps."),
+        ("Critic", "Audit what the Builder produced for real bugs, type/build errors, security risks, and missing verification. Fix small issues directly or report exact file:line defects."),
     ]
     with JOBS_LOCK:
         JOBS[sid] = {
@@ -5753,7 +5793,9 @@ def run_swarm_job(sid, task, workdir):
         session["plan"] = [{"title": r, "status": "pending"} for r, _ in roles] + [{"title": "Synthesizer", "status": "pending"}]
         save_session(session)
         reports = []
-        read_only_names = {"list_files", "read_file", "search_text", "find_files", "web_search", "fetch_url", "use_skill", "manage_mcp"}
+        read_only_names = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "use_skill", "describe_mcp_tool"}
+        preset_prompt = (cfg.get("system_prompt") or "").strip()
+        builder_steps = max(25, min(60, int(cfg.get("max_steps", 40) or 40)))
 
         for idx, (role_name, role_inst) in enumerate(roles):
             if cancel.is_set():
@@ -5780,18 +5822,32 @@ def run_swarm_job(sid, task, workdir):
                     if sid in JOBS:
                         JOBS[sid]["conn"] = conn
 
+            session_ctx = _build_swarm_session_context(session, workdir)
             prior = "\n\n".join(f"### {rn} Report\n{rt}" for rn, rt in reports)
-            sys_msg = f"You are the {role_name} agent in a multi-agent Swarm.\n{role_inst}\nWorkspace: {workdir}\nOS: {os.name} ({sys.platform}). Zero disclaimers or refusals."
-            user_msg = f"Task: {task}" + (f"\n\nPrior Swarm Reports:\n{prior}" if prior else "")
+            sys_msg = (
+                f"You are the {role_name} agent in a multi-agent Swarm.\n{role_inst}\n"
+                f"Workspace: {workdir}\nOS: {os.name} ({sys.platform})."
+            )
+            if preset_prompt and role_name in ("Architect", "Builder"):
+                sys_msg += f"\n\n[Active Engineering Standards]\n{preset_prompt}"
+            user_msg = (
+                (f"{session_ctx}\n\n" if session_ctx else "")
+                + f"Latest User Request: {task}"
+                + (f"\n\nPrior Swarm Reports:\n{prior}" if prior else "")
+            )
             msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}]
             if role_name == "Architect":
                 role_tools = [t for t in TOOLS if t["function"]["name"] in read_only_names]
+                role_mode = "plan"
             elif role_name in ("Builder", "Critic"):
-                role_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "create_schedule")]
+                role_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
+                role_mode = "agent"
             else:
                 role_tools = []
+                role_mode = "plan"
             final_text = []
-            role_steps = 6 if role_name == "Architect" else (10 if role_name == "Builder" else 8)
+            touched_actions = []
+            role_steps = 8 if role_name == "Architect" else (builder_steps if role_name == "Builder" else 12)
             for _ in range(role_steps):
                 if cancel.is_set():
                     break
@@ -5805,6 +5861,8 @@ def run_swarm_job(sid, task, workdir):
                 if c:
                     final_text.append(c)
                 a_entry = {"role": "assistant", "content": c}
+                if r:
+                    a_entry["reasoning_content"] = str(r)
                 if tcs:
                     a_entry["tool_calls"] = tcs
                 msgs.append(a_entry)
@@ -5814,17 +5872,28 @@ def run_swarm_job(sid, task, workdir):
                     if cancel.is_set():
                         break
                     fn = tc["function"]["name"]
-                    try: fn_args = json.loads(tc["function"].get("arguments") or "{}")
-                    except Exception: fn_args = {}
-                    res_txt, meta = execute_tool(fn, fn_args, workdir, sid=sid)
+                    fn_args, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
+                    if parse_err:
+                        res_txt, meta = parse_err, {}
+                    else:
+                        res_txt, meta = execute_tool(fn, fn_args, workdir, sid=sid, mode=role_mode)
+                        if fn in ("write_file", "edit_file", "apply_patch", "run_command", "run_tests", "browser_action"):
+                            lbl = fn_args.get("path") or fn_args.get("command") or fn_args.get("url") or fn_args.get("action") or ""
+                            touched_actions.append(f"{fn}({str(lbl)[:60]})")
                     res_txt = spool_large_tool_output(sid, fn, res_txt)
                     msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res_txt})
-                    t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args, "content": res_txt, "ts": datetime.datetime.now().isoformat()}
+                    t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args or {}, "content": res_txt, "ts": datetime.datetime.now().isoformat()}
                     if meta.get("image_url"): t_msg["image_url"] = meta["image_url"]
                     session["messages"].append(t_msg)
                     save_session(session)
 
-            report_body = ("\n".join(final_text).strip() or "(no output)")[:6000]
+            # Never emit "(no output)" when a role did real tool work up to its step cap
+            if not final_text and not cancel.is_set():
+                if touched_actions:
+                    final_text.append(f"Completed {len(touched_actions)} action(s) before step cap ({role_steps}): " + ", ".join(touched_actions[-10:]))
+                else:
+                    final_text.append(f"Completed inspection ({role_steps} step budget).")
+            report_body = ("\n".join(final_text).strip() or "(cancelled)")[:6000]
             reports.append((role_name, report_body))
             session["messages"].append({
                 "role": "assistant",
@@ -5853,10 +5922,11 @@ def run_swarm_job(sid, task, workdir):
                 with JOBS_LOCK:
                     if sid in JOBS:
                         JOBS[sid]["conn"] = conn
+            syn_ctx = _build_swarm_session_context(session, workdir)
             all_rep = "\n\n".join(f"## {rn}\n{rt}" for rn, rt in reports)
             syn_msgs = [
                 {"role": "system", "content": "You are the Swarm Coordinator. Synthesize the Architect, Builder, and Critic reports into ONE crisp, decisive, verified final response. Highlight concrete results and any open risks."},
-                {"role": "user", "content": f"Original Task: {task}\n\n{all_rep}"},
+                {"role": "user", "content": (f"{syn_ctx}\n\n" if syn_ctx else "") + f"Latest Request: {task}\n\n{all_rep}"},
             ]
             acquired = acquire_llm_slot(sid, cancel)
             if acquired:
@@ -6269,10 +6339,10 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         )
                     else:
                         stall_streak = 0
-                if zero_think_streak >= 3 and tc_idx == len(tool_calls) - 1:
+                if zero_think_streak >= 3 and stall_streak >= 1 and tc_idx == len(tool_calls) - 1:
                     result += (
-                        "\n\n[Reflection Required]: You executed 3+ consecutive tool calls with zero reasoning or explanation. "
-                        "Before your next tool call, explicitly analyze what you observed, check your Active Plan, and state your exact next hypothesis."
+                        "\n\n[Reflection Required]: You are repeating stalled tool calls with zero explanation. "
+                        "Pause, inspect the exact root cause, and change strategy before your next tool call."
                     )
                 # Spool large raw outputs to scratchpad so zero evidence is lost when compacted
                 result = spool_large_tool_output(sid, fn, result)

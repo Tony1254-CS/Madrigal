@@ -556,7 +556,25 @@ def run_offline_bench():
                     shutil.rmtree(os.path.join(app.CHECKPOINTS_DIR, fsid), ignore_errors=True)
 
         check("isolated workspace fork (2 UIs)", t_isolated_workspace_fork)
+        def t_swarm_session_context_memory():
+            sess = {
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "user", "content": "Build a full Next.js website for my IT company NEXORA"},
+                    {"role": "assistant", "content": "**[Builder]**\n\n(no output)"},
+                    {"role": "assistant", "content": "Scaffolded package.json, layout.tsx, and HeroScene.tsx — 11 files done, pages remaining."},
+                    {"role": "user", "content": "finish"},
+                ]
+            }
+            ctx = app._build_swarm_session_context(sess, repo)
+            assert "NEXORA" in ctx, ctx
+            assert "Scaffolded package.json" in ctx, ctx
+            assert "(no output)" not in ctx, ctx
+            assert "math_utils.py" in ctx, ctx
+            return "original goal + progress + repo map preserved"
+
         check("HTTP API fork/changes/delete roundtrip", t_http_api_fork_and_changes_roundtrip)
+        check("swarm session context memory", t_swarm_session_context_memory)
         check("edit_file multi-hunk + fuzzy + diag", t_edit_multi_fuzzy)
         check("apply_patch + diagnostic failure catch", t_patch_and_diag_catch)
         check("json arg repair", t_json_repair)
