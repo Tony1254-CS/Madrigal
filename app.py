@@ -3753,6 +3753,65 @@ def _command_needs_approval(command, policy):
     return any(p in cmd for p in risky_patterns)
 
 
+def _kill_process_tree(proc):
+    """Force-kill a subprocess and its entire child tree (prevents Windows pipe hangs & orphan leaks)."""
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            import signal
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _run_subprocess_bounded(cmd, cwd=None, env=None, timeout=60):
+    """Run a subprocess with strict timeout and full process-tree cleanup on timeout."""
+    kw = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kw["start_new_session"] = True
+    p = subprocess.Popen(cmd, **kw)
+    try:
+        stdout, stderr = p.communicate(timeout=timeout)
+        return p.returncode, stdout or "", stderr or "", False
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(p)
+        try:
+            stdout, stderr = p.communicate(timeout=2)
+        except Exception:
+            for stream in (p.stdout, p.stderr):
+                try:
+                    if stream:
+                        stream.close()
+                except Exception:
+                    pass
+            stdout, stderr = "", ""
+        return 124, stdout or "", stderr or "", True
+
+
 def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout=60):
     cmd_text = str(command or "").strip()
     if not cmd_text:
@@ -3765,7 +3824,8 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
         chosen = "bash" if os.name != "nt" else ("wsl" if linux_info["available"] else "powershell")
     try:
         if chosen == "bash" and os.name != "nt":
-            p = subprocess.run(["bash", "-lc", cmd_text], cwd=wd, capture_output=True, text=True, timeout=timeout)
+            cmd = ["bash", "-lc", cmd_text]
+            run_cwd = wd
             used = "bash"
         elif chosen == "wsl":
             if not linux_info["available"] or linux_info["mode"] != "wsl":
@@ -3775,23 +3835,18 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
                 }
             target_distro = distro if (distro and distro in linux_info["distros"]) else linux_info["default"]
             wsl_wd = _win_to_wsl_path(wd)
-            p = subprocess.run(
-                ["wsl", "-d", target_distro, "--cd", wsl_wd, "--", "bash", "-lc", cmd_text],
-                capture_output=True, text=True, timeout=timeout,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            cmd = ["wsl", "-d", target_distro, "--cd", wsl_wd, "--", "bash", "-lc", cmd_text]
+            run_cwd = None
             used = f"wsl:{target_distro}"
         else:
-            p = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", cmd_text],
-                cwd=wd, capture_output=True, text=True, timeout=timeout,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            cmd = ["powershell", "-NoProfile", "-Command", cmd_text]
+            run_cwd = wd
             used = "powershell"
-        out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
-        return {"ok": p.returncode == 0, "exit_code": p.returncode, "output": compact_text(out or "(no output)", 14000), "shell": used}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "exit_code": 124, "output": f"Command timed out after {timeout}s", "shell": chosen}
+        rc, stdout, stderr, timed_out = _run_subprocess_bounded(cmd, cwd=run_cwd, timeout=timeout)
+        if timed_out:
+            return {"ok": False, "exit_code": 124, "output": f"Command timed out after {timeout}s (process tree terminated)", "shell": used}
+        out = (stdout + ("\n" + stderr if stderr else "")).strip()
+        return {"ok": rc == 0, "exit_code": rc, "output": compact_text(out or "(no output)", 14000), "shell": used}
     except Exception as e:
         return {"ok": False, "exit_code": 1, "output": f"{type(e).__name__}: {e}", "shell": chosen}
 
@@ -4338,23 +4393,26 @@ def _auto_run_tests(workdir, target="", timeout=60):
         if label in ("pytest", "unittest"):
             prev_pp = run_env.get("PYTHONPATH", "")
             run_env["PYTHONPATH"] = wd + (os.pathsep + prev_pp if prev_pp else "")
-        p = subprocess.run(cmd, cwd=wd, env=run_env, capture_output=True, text=True, timeout=t_sec, creationflags=no_win)
-        out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
-        status = "PASS" if p.returncode == 0 else "FAIL"
+        rc, stdout, stderr, timed_out = _run_subprocess_bounded(cmd, cwd=wd, env=run_env, timeout=t_sec)
+        if timed_out:
+            return f"[{label} TIMEOUT after {t_sec}s]"
+        out = (stdout + ("\n" + stderr if stderr else "")).strip()
+        status = "PASS" if rc == 0 else "FAIL"
         mapped_note = f" (mapped {raw_tgt} -> {tgt})" if (raw_tgt and tgt and tgt != raw_tgt) else ""
-        fail_sum = _summarize_test_failures(out) if p.returncode != 0 else ""
-        return f"[{label} {status}{mapped_note} — exit_code={p.returncode}]\n{fail_sum}{compact_text(out or '(no output)', 10000)}"
-    except subprocess.TimeoutExpired:
-        return f"[{label} TIMEOUT after {t_sec}s]"
+        fail_sum = _summarize_test_failures(out) if rc != 0 else ""
+        return f"[{label} {status}{mapped_note} — exit_code={rc}]\n{fail_sum}{compact_text(out or '(no output)', 10000)}"
     except Exception as exc:
         return f"[{label} ERROR: {type(exc).__name__}: {exc}]"
 
 
 def _apply_single_edit(text, target, replacement):
-    """Exact replace first; fallback to trailing-whitespace-tolerant line match."""
+    """Exact replace first (rejecting ambiguous duplicates); fallback to trailing-whitespace-tolerant line match."""
     if not target:
         return None, "empty target"
     if target in text:
+        cnt = text.count(target)
+        if cnt > 1:
+            return None, f"ambiguous ({cnt} exact matches — include more surrounding lines to make target unique)"
         return text.replace(target, replacement, 1), "exact"
     t_lines = target.splitlines()
     s_lines = text.splitlines()
@@ -4466,8 +4524,39 @@ def _apply_unified_patch(patch_text, workdir, sid=None):
     return "OK: patched " + ", ".join(file_results) + "".join(diags)
 
 
+def _escape_raw_json_control_chars(s):
+    """Escape literal newlines/tabs inside JSON string literals without touching structural whitespace."""
+    out = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+            elif ch == "\\":
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return "".join(out)
+
+
 def _parse_tool_args_safe(raw_args):
-    """Parse tool JSON args with gentle repair for trailing commas or markdown fences."""
+    """Parse tool JSON args with gentle repair for trailing commas, markdown fences, or raw newlines in strings."""
     if isinstance(raw_args, dict):
         return raw_args, None
     s = (raw_args or "").strip()
@@ -4479,11 +4568,13 @@ def _parse_tool_args_safe(raw_args):
     except Exception as e1:
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.I | re.S).strip()
         cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
-        try:
-            val = json.loads(cleaned)
-            return (val if isinstance(val, dict) else {}), None
-        except Exception:
-            return None, f"ERROR: malformed JSON tool arguments ({e1}): {s[:300]}"
+        for cand in (cleaned, _escape_raw_json_control_chars(cleaned)):
+            try:
+                val = json.loads(cand)
+                return (val if isinstance(val, dict) else {}), None
+            except Exception:
+                continue
+        return None, f"ERROR: malformed JSON tool arguments ({e1}): {s[:300]}"
 
 
 def execute_tool(name, args, workdir, sid=None, mode="agent"):
@@ -5068,6 +5159,8 @@ def _is_tool_failure(result_text):
     if t.startswith("ERROR:"):
         return True
     if re.match(r"^(?:Exit code:|exit_code=)\s*[1-9]\d*", t, re.I):
+        return True
+    if re.match(r"^\[[a-z0-9 _-]+\s+(?:FAIL|TIMEOUT|ERROR)\b", t, re.I):
         return True
     return False
 
@@ -6535,10 +6628,14 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         f"({repeat_fail_count + 1}x in a row). You MUST change arguments, use a different tool, or report the blocker."
                     )
                     meta = {}
-                elif read_key and read_key in read_cache and (step - read_cache[read_key]) <= 18:
+                elif read_key and (
+                    (read_key in read_cache and (step - read_cache[read_key]) <= 18)
+                    or ((read_key[0], 1, 0) in read_cache and (step - read_cache[(read_key[0], 1, 0)]) <= 18)
+                ):
+                    prev_step = read_cache.get(read_key, read_cache.get((read_key[0], 1, 0), 0))
                     result = (
                         f"[Loop Breaker — Redundant Read Blocked]: You already read `{fn_args.get('path')}` "
-                        f"(lines {read_key[1]}..{read_key[2] or 'end'}) at step {read_cache[read_key] + 1} and it has not changed. "
+                        f"(at step {prev_step + 1}) and it has not changed. "
                         "Use the content already in context and move directly to planning, editing, or verification."
                     )
                     meta = {}
