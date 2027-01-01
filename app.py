@@ -3613,7 +3613,13 @@ def manage_bg_task(action, task_id=""):
                 txt = rf.read()[-4000:].strip()
         except Exception as e:
             txt = f"(could not read log: {e})"
-        return f"Task `{task_id}` [{st}] pid={info['proc'].pid}:\n{txt or '(no output yet)'}"
+        nudge = ""
+        if rc is None and txt:
+            m_loc = re.search(r"https?://(?:localhost|127\.0\.0\.1):\d+(?:/[^\s]*)?", txt)
+            if m_loc:
+                lu = m_loc.group(0).rstrip(".,);")
+                nudge = f"\n\n[Dev Server Ready at {lu}] Call browser_action(action='open', url='{lu}') NOW so the user sees the running app live in the split-screen browser."
+        return f"Task `{task_id}` [{st}] pid={info['proc'].pid}:\n{txt or '(no output yet)'}{nudge}"
     if act == "kill":
         proc = info["proc"]
         if proc.poll() is None:
@@ -3723,7 +3729,7 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
     cmd_text = str(command or "").strip()
     if not cmd_text:
         return {"ok": False, "exit_code": 1, "output": "Empty command", "shell": shell}
-    timeout = max(5, min(120, int(timeout or 60)))
+    timeout = max(5, min(300, int(timeout or 60)))
     chosen = (shell or "auto").lower()
     wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
     linux_info = detect_linux_env()
@@ -4128,14 +4134,21 @@ def _run_file_diagnostics(filepath, workdir=None):
                         pass
         elif ext in (".ts", ".tsx"):
             ts_dir, ts_cfg = _find_nearest_file(file_dir, ("tsconfig.json",))
-            if ts_cfg and shutil.which("tsc"):
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            local_tsc = None
+            if ts_dir:
+                cand = os.path.join(ts_dir, "node_modules", ".bin", "tsc.cmd" if os.name == "nt" else "tsc")
+                if os.path.isfile(cand):
+                    local_tsc = cand
+            tsc_bin = local_tsc or shutil.which("tsc")
+            if ts_cfg and tsc_bin:
                 checks_run.append("tsc-project")
-                r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", "-p", ts_cfg], cwd=ts_dir, capture_output=True, text=True, timeout=15)
+                r = subprocess.run([tsc_bin, "--noEmit", "--pretty", "false", "-p", ts_cfg], cwd=ts_dir, capture_output=True, text=True, timeout=18, creationflags=no_win)
                 if r.returncode != 0 and (r.stdout or r.stderr).strip():
-                    issues.append((r.stdout or r.stderr).strip()[:800])
-            elif shutil.which("tsc"):
+                    issues.append((r.stdout or r.stderr).strip()[:1000])
+            elif tsc_bin:
                 checks_run.append("tsc")
-                r = subprocess.run(["tsc", "--noEmit", "--pretty", "false", filepath], capture_output=True, text=True, timeout=12)
+                r = subprocess.run([tsc_bin, "--noEmit", "--pretty", "false", filepath], capture_output=True, text=True, timeout=12, creationflags=no_win)
                 if r.returncode != 0 and (r.stdout or r.stderr).strip():
                     issues.append((r.stdout or r.stderr).strip()[:600])
         elif ext == ".rs" and shutil.which("cargo"):
@@ -4231,7 +4244,7 @@ def _summarize_test_failures(out):
 def _auto_run_tests(workdir, target="", timeout=60):
     """Auto-detect and run the project's test runner with targeted file mapping, CREATE_NO_WINDOW, and failure summary."""
     wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
-    t_sec = max(10, min(120, int(timeout or 60)))
+    t_sec = max(10, min(300, int(timeout or 60)))
     raw_tgt = str(target or "").strip()
     tgt = _resolve_targeted_test(wd, raw_tgt)
     no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -4628,7 +4641,7 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
                 return f"APPROVAL_REQUIRED (id={ap['id']}, policy={pol}): Command paused in Approvals queue. Ask the user to approve before continuing.\nCommand: {cmd_str}", {}
             if args.get("background"):
                 return start_background_command(cmd_str, workdir=workdir), {}
-            t_sec = max(5, min(120, int(args.get("timeout") or 45)))
+            t_sec = max(5, min(300, int(args.get("timeout") or 60)))
             res = run_terminal_command(cmd_str, workdir=workdir, shell="auto", timeout=t_sec)
             return f"exit_code={res['exit_code']} [{res['shell']}]\n{res['output']}", {}
 
@@ -5235,11 +5248,11 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             sys_text += "\n\n[Repo Map — key symbols]\n" + rm
         if mode == "agent" and (cfg.get("browser_policy") or "enabled").strip().lower() != "disabled":
             sys_text += (
-                "\n\n[Live Visible Browser Rule]\n"
-                "You have `browser_action` wired directly to the user's live split-screen browser panel. "
-                "Whenever the user asks to open, browse, visit, preview, or test any website/URL — OR right after starting a local dev server "
-                "(e.g. http://localhost:PORT) — IMMEDIATELY call `browser_action(action='open', url=...)` so the browser auto-opens and the user "
-                "watches every action (open/click/type/scroll/select) live. Never tell the user to open the URL manually."
+                "\n\n[Execution Speed & Live Browser Rule]\n"
+                "- Batch independent read_file/write_file/edit_file calls in parallel in one turn instead of 1 file per turn.\n"
+                "- For TypeScript/Next.js/Vite projects, run `npx tsc --noEmit` first (fast, lists ALL type errors at once) and fix them in one batch before running `npm run build`.\n"
+                "- Whenever the user asks to open, browse, preview, or run a website/URL — OR right after starting a local dev server "
+                "(e.g. http://localhost:PORT) — IMMEDIATELY call `browser_action(action='open', url=...)` so the split-screen browser auto-opens live. Never tell the user to open the URL manually."
             )
     else:
         sys_text += (

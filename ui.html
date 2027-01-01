@@ -1460,12 +1460,14 @@
   .b-empty { margin: auto; color: var(--dim); font-size: 12px; }
   .b-foot { padding: 4px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
 
-  /* Inline Files Changed Card (below agent turn) */
+  /* Sticky Docked Files Changed Card (always visible above composer) */
+  .fc-dock { padding: 0 14px; background: var(--bg); }
   .fc-card {
-    max-width: 780px; width: 100%; margin: 10px auto 4px;
+    max-width: 780px; width: 100%; margin: 6px auto 2px;
     background: var(--surface); border: 1px solid var(--border-2);
     border-radius: 12px; overflow: hidden; font-size: 12.5px;
   }
+  .fc-list { display: flex; flex-direction: column; padding: 4px 0; max-height: 185px; overflow-y: auto; overscroll-behavior: contain; }
   .fc-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 12px; cursor: pointer; user-select: none;
@@ -1485,7 +1487,6 @@
     cursor: pointer; font-family: inherit; transition: background 0.12s ease, border-color 0.12s ease;
   }
   .fc-review-btn:hover { background: var(--surface-3); border-color: var(--accent); }
-  .fc-list { display: flex; flex-direction: column; padding: 4px 0; }
   .fc-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 6px 12px; cursor: pointer; transition: background 0.1s ease;
@@ -1713,6 +1714,7 @@
     <div class="sub-view" id="trajectoryView"></div>
     <div class="sub-view" id="statisticsView"></div>
 
+    <div class="fc-dock" id="fcDock"></div>
     <div class="composer-outer">
       <div class="slash-menu" id="slashMenu">
         <button class="menu-item" data-cmd="/swarm "><span>/swarm</span><small>Architect + Builder + Critic squad</small></button>
@@ -3080,16 +3082,17 @@
     const e = (ext || "").replace(/^\./, "").toUpperCase();
     return e ? e.slice(0, 3) : "F";
   }
+  let _fcUserExpanded = null;
   function renderInlineChangesCard() {
-    const box = $("messages");
-    if (!box) return;
-    const old = box.querySelector(".fc-card");
-    if (old) old.remove();
+    const dock = $("fcDock");
+    if (!dock) return;
     const ch = lastSessionChanges;
-    if (!ch || !ch.total_files || lastSessionChangesId !== activeId || mode !== "agent") return;
-    const card = document.createElement("div");
-    card.className = "fc-card";
-    card.innerHTML = `
+    if (!ch || !ch.total_files || lastSessionChangesId !== activeId || mode !== "agent") {
+      dock.innerHTML = "";
+      return;
+    }
+    const isCollapsed = _fcUserExpanded === null ? (ch.total_files > 4) : !_fcUserExpanded;
+    dock.innerHTML = `<div class="fc-card ${isCollapsed ? "collapsed" : ""}">
       <div class="fc-head">
         <div class="fc-head-l">
           <span>${ch.total_files} file${ch.total_files === 1 ? "" : "s"} changed</span>
@@ -3116,15 +3119,17 @@
             </div>
           </div>
         `).join("")}
-      </div>`;
+      </div>
+    </div>`;
+    const card = dock.querySelector(".fc-card");
     card.querySelector(".fc-head").onclick = (e) => {
       if (e.target.closest("[data-fc-review]")) { e.stopPropagation(); openDiffPanel(); return; }
-      card.classList.toggle("collapsed");
+      const nowCol = card.classList.toggle("collapsed");
+      _fcUserExpanded = !nowCol;
     };
     card.querySelectorAll("[data-fc-idx]").forEach(row => {
       row.onclick = () => openDiffPanel(Number(row.dataset.fcIdx));
     });
-    box.appendChild(card);
   }
   function renderDiffPanel(focusIdx = -1) {
     const ch = lastSessionChanges;
@@ -4090,9 +4095,13 @@
         activeSession = await api(`/api/sessions/${activeId}`);
         if (mode === "agent") renderPlan(activeSession.plan || []);
         renderMessages();
-        if (mode === "agent" && jobsMap[activeId]?.status !== "running") {
-          refreshSessionChanges();
-          if ($("rpanel").classList.contains("open")) refreshFiles();
+        if (mode === "agent") {
+          if (jobsMap[activeId]?.status !== "running") {
+            refreshSessionChanges();
+            if ($("rpanel").classList.contains("open")) refreshFiles();
+          } else if ((pollTick % 4) === 0) {
+            refreshSessionChanges();
+          }
         }
       }
       if (runningIds.length > 0) nextMs = 600;
