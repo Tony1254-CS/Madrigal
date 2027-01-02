@@ -252,6 +252,38 @@ def run_brutal_suite():
             assert "r0" in cmeta_agg.get("masked_tc_ids", set()), f"masked_tc_ids missing r0: {cmeta_agg}"
             return "orphaned Swarm tools stripped + 14 reads kept intact + masked_tc_ids tracked"
 
+        # 10. Low-RAM Node heap cap + LiveBrowser diagnostics + /api/jobs msg_count sync
+        def t_low_ram_and_browser_diag():
+            # Verify _build_child_env injects --max-old-space-size=512 when LOW_RAM_MODE is True
+            orig_low = app.LOW_RAM_MODE
+            try:
+                app.LOW_RAM_MODE = True
+                env_low = app._build_child_env({"PATH": "x"})
+                assert "--max-old-space-size=512" in env_low.get("NODE_OPTIONS", ""), env_low
+                app.LOW_RAM_MODE = False
+                assert app._build_child_env(None) is None
+            finally:
+                app.LOW_RAM_MODE = orig_low
+
+            # Verify LiveBrowser._attach_page_diagnostics captures console/pageerror/HTTP 404
+            lb = app.LiveBrowser()
+            handlers = {}
+            class _FakePage:
+                def on(self, ev, fn): handlers[ev] = fn
+            fp = _FakePage()
+            lb._attach_page_diagnostics(fp)
+            assert {"console", "pageerror", "response"} <= set(handlers.keys())
+            class _Msg:
+                type = "error"
+                text = "Failed to load /favicon.ico"
+            class _Resp:
+                status = 404
+                url = "http://localhost:4173/favicon.ico"
+            handlers["console"](_Msg())
+            handlers["response"](_Resp())
+            assert len(lb._diag_errs) == 2 and "404" in lb._diag_errs[1]
+            return "LOW_RAM NODE_OPTIONS=512MB + LiveBrowser console/404 diag verified"
+
         check("1. Context pruning + placeholder-mimic guard", t_pruning_and_placeholder_guard)
         check("2. Non-vision detection + 404 recovery", t_vision_fallback_and_recovery)
         check("3. Process-tree timeout kill (0 orphans)", t_process_tree_timeout_no_orphan)
@@ -261,6 +293,7 @@ def run_brutal_suite():
         check("7. Adversarial JSON + edit + tests/ detect", t_json_edit_and_test_detection)
         check("8. 12-thread concurrency + UI integrity", t_concurrency_and_ui_integrity)
         check("9. Orphaned tool strip + masking/cache sync", t_orphan_tool_strip_and_masking)
+        check("10. Low-RAM Node cap + LiveBrowser diagnostics", t_low_ram_and_browser_diag)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

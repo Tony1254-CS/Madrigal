@@ -647,7 +647,7 @@ DEFAULT_CONFIG = {
                 "- Root Cause Over Patches: When a bug or test fails, trace all the way back to the underlying violated invariant and check whether the failure exposes a deeper design flaw or sibling bug elsewhere. Never slap band-aids, silent `try/except` swallows, blind retries, or magic fallbacks over real bugs.\n"
                 "- Surgical Minimalism & Convention Match: Produce the smallest clean diff that fully solves the task. Match existing naming, typing, error-handling, and module patterns. Reuse existing helpers. No unrequested refactors, dead code, speculative config flags, or wrapper layers with one caller.\n"
                 "- Failure-Mode & Edge-Case Audit: Explicitly check null/empty/boundary inputs, partial failures, concurrency/race conditions, resource cleanup (files/sockets/handles/subprocesses), encoding & OS quirks (Windows paths, CRLF, shell quoting), performance hot paths, and backward compatibility.\n"
-                "- Pre-Finish Self-Review: Inspect your own diff mentally (or via git diff) for subtle regressions, off-by-one errors, leaked state, missing validation, or unrequested edits before finishing.\n"
+                "- Pre-Finish Self-Review: Inspect your own diff mentally (or via git diff) for subtle regressions, cross-subsystem concurrency races (e.g. flush/checkpoint vs concurrent writers, overly coarse locks causing false aborts on disjoint keys), leaked file handles, missing validation, or browser console/404 errors (including favicon) before finishing.\n"
                 "- Evidence-Based Completion: Run `run_tests` and targeted compiler/linter/typecheck commands AFTER your final edit. Never claim done or passing without fresh exit-code receipts. Explicitly call out anything you could not verify. Push back directly and constructively if a requested design is risky or suboptimal. Zero filler."
             ),
         },
@@ -1144,6 +1144,35 @@ class LiveBrowser:
         self.state = {"open": True, "url": page.url, "title": title, "image_url": iurl, "updated_at": time.time()}
         return {"text": f"URL: {page.url}", "image": fn, "image_url": iurl}
 
+    def _attach_page_diagnostics(self, page):
+        if getattr(page, "_madrigal_diag_attached", False):
+            return
+        self._diag_errs = collections.deque(maxlen=12)
+        def _on_console(msg):
+            try:
+                if msg.type == "error":
+                    self._diag_errs.append(f"console.error: {str(msg.text)[:180]}")
+            except Exception:
+                pass
+        def _on_pageerr(err):
+            try:
+                self._diag_errs.append(f"pageerror: {str(err)[:180]}")
+            except Exception:
+                pass
+        def _on_resp(resp):
+            try:
+                if resp.status >= 400:
+                    self._diag_errs.append(f"HTTP {resp.status}: {str(resp.url)[:140]}")
+            except Exception:
+                pass
+        try:
+            page.on("console", _on_console)
+            page.on("pageerror", _on_pageerr)
+            page.on("response", _on_resp)
+            page._madrigal_diag_attached = True
+        except Exception:
+            pass
+
     def _describe(self, page, prefix=""):
         title = page.title()
         body = compact_text(page.inner_text("body") or "", 6000)
@@ -1151,7 +1180,12 @@ class LiveBrowser:
         fn, iurl = self._take_screenshot(page)
         self.state = {"open": True, "url": page.url, "title": title, "image_url": iurl, "updated_at": time.time()}
         head = f"{prefix}\n" if prefix else ""
-        return {"text": f"{head}URL: {page.url}\nTitle: {title}\n\nInteractive elements:\n{els}\n\nPage text:\n{body}", "image": fn, "image_url": iurl}
+        diag_blk = ""
+        errs = list(getattr(self, "_diag_errs", []))
+        if errs:
+            self._diag_errs.clear()
+            diag_blk = "\n\n[Browser Diagnostics — " + str(len(errs)) + " error(s) detected]\n" + "\n".join(f"- {e}" for e in errs[:8])
+        return {"text": f"{head}URL: {page.url}\nTitle: {title}{diag_blk}\n\nInteractive elements:\n{els}\n\nPage text:\n{body}", "image": fn, "image_url": iurl}
 
     def _locate(self, page, cmd):
         eid = cmd.get("element_id")
@@ -1209,6 +1243,7 @@ class LiveBrowser:
                     kw["executable_path"] = exe
                 ctx = pw.chromium.launch_persistent_context(**kw)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                self._attach_page_diagnostics(page)
                 if headless:
                     try:
                         page.emulate_media(reduced_motion="reduce")
@@ -1216,6 +1251,7 @@ class LiveBrowser:
                         pass
             elif page is None or page.is_closed():
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                self._attach_page_diagnostics(page)
             return page
 
         idle_ticks = 0
@@ -4036,11 +4072,22 @@ def _kill_process_tree(proc):
             pass
 
 
+def _build_child_env(env=None):
+    """Build child subprocess env with safe Node V8 heap cap on <=8GB low-RAM devices."""
+    if not LOW_RAM_MODE:
+        return env
+    e = dict(os.environ if env is None else env)
+    node_opts = e.get("NODE_OPTIONS", "")
+    if "--max-old-space-size" not in node_opts:
+        e["NODE_OPTIONS"] = (node_opts + " --max-old-space-size=512").strip()
+    return e
+
+
 def _run_subprocess_bounded(cmd, cwd=None, env=None, timeout=60):
     """Run a subprocess with strict timeout and full process-tree cleanup on timeout."""
     kw = {
         "cwd": cwd,
-        "env": env,
+        "env": _build_child_env(env),
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
@@ -4074,6 +4121,12 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
     cmd_text = str(command or "").strip()
     if not cmd_text:
         return {"ok": False, "exit_code": 1, "output": "Empty command", "shell": shell}
+    # On <=8GB devices, close idle Chromium before heavy installs/builds so Node + Chromium never overlap in RAM
+    if LOW_RAM_MODE and LIVE_BROWSER.state.get("open") and re.search(r"\b(npm\s+(install|ci|run\s+build)|pnpm|yarn|vite\s+build|next\s+build|cargo\s+build)\b", cmd_text, re.I):
+        try:
+            LIVE_BROWSER.run({"action": "close"})
+        except Exception:
+            pass
     timeout = max(5, min(300, int(timeout or 60)))
     chosen = (shell or "auto").lower()
     wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
@@ -6409,7 +6462,7 @@ def run_swarm_job(sid, task, workdir):
     roles = [
         ("Architect", "Plan the exact approach, key files/risks, and concrete remaining steps. Do NOT edit files. Use the provided Repo Map instead of blindly re-listing every directory. Keep it crisp and technical."),
         ("Builder", "Execute the plan completely using tools (write_file, edit_file, run_command, run_tests, browser_action). Ship complete production code with zero stubs, verify builds/tests pass, and launch the live browser when building web apps."),
-        ("Critic", "Audit what the Builder produced for real bugs, type/build errors, security risks, and missing verification. Fix small issues directly or report exact file:line defects."),
+        ("Critic", "Audit what the Builder produced for real bugs: cross-subsystem concurrency/lock races (e.g. checkpoint/flush vs concurrent writers, coarse locks blocking disjoint keys), disk/CRC corruption, resource/handle leaks, type/build errors, security risks, and browser console/404 errors (including missing favicon). Write adversarial tests or fix defects directly with exact file:line evidence."),
     ]
     with JOBS_LOCK:
         JOBS[sid] = {
