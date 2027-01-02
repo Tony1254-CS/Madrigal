@@ -231,6 +231,7 @@
   html[data-persona="ctf"] { --accent: #22c55e; --accent-hover: #16a34a; }
   html[data-persona="coder"] { --accent: #38bdf8; --accent-hover: #0ea5e9; }
   html[data-persona="critic"] { --accent: #f59e0b; --accent-hover: #d97706; }
+  html[data-persona="orchestrator"] { --accent: #10b981; --accent-hover: #059669; }
 
   .stat-v, .ctx-meter, code { font-variant-numeric: tabular-nums; }
   h1, h2, h3, h4, .set-title, .set-pane-h { letter-spacing: -0.02em; }
@@ -1042,6 +1043,17 @@
     color: var(--muted);
     transition: background 0.12s ease, color 0.12s ease;
   }
+  #modelSwitchBtn {
+    display: block !important;
+    text-align: left !important;
+    min-width: 0 !important;
+    max-width: 155px !important;
+    flex: 0 1 auto !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+  #sendBtn { flex-shrink: 0 !important; }
   #modelSwitchBtn:hover, #effortBtn:hover {
     background: rgba(255,255,255,0.06) !important;
     color: var(--text);
@@ -1834,8 +1846,8 @@
               </div>
             </span>
           </div>
-          <div class="comp-right" style="gap:4px;">
-            <button class="btn btn-ghost" id="modelSwitchBtn" title="Switch model or provider (/model)" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">model</button>
+          <div class="comp-right" style="gap:4px;min-width:0;flex:1;justify-content:flex-end;overflow:hidden;">
+            <button class="btn btn-ghost" id="modelSwitchBtn" title="Switch model or provider (/model)" style="min-width:0;flex:0 1 auto;max-width:175px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;">model</button>
             <span style="position:relative;display:inline-flex;align-items:center;">
               <span class="model-tag" id="personaTag" title="Choose persona / mode">Default ▾</span>
               <div id="personaPopover" style="display:none;position:absolute;bottom:34px;right:0;width:276px;background:#23252b;border:1px solid rgba(255,255,255,0.09);border-radius:14px;padding:6px;box-shadow:0 18px 46px rgba(0,0,0,0.56);z-index:80;flex-direction:column;gap:2px;">
@@ -1874,6 +1886,10 @@
                 <button type="button" class="menu-item" data-pers="ctf" style="padding:6px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
                   <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">CTF / Security</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Security &amp; puzzle analysis</small></span>
                   <span data-pers-chk="ctf" style="font-size:12px;color:#7da6e8;"></span>
+                </button>
+                <button type="button" class="menu-item" data-pers="orchestrator" style="padding:6px 10px;border-radius:8px;align-items:flex-start;gap:8px;text-align:left;">
+                  <span style="flex:1;min-width:0;"><strong style="display:block;font-size:12.5px;font-weight:500;">Orchestrator</strong><small style="display:block;font-size:11px;color:var(--dim);margin-top:1px;">Multi-agent conductor &amp; parallel delegation</small></span>
+                  <span data-pers-chk="orchestrator" style="font-size:12px;color:#7da6e8;"></span>
                 </button>
               </div>
             </span>
@@ -2321,6 +2337,7 @@
                 <option value="ctf">CTF Solver</option>
                 <option value="sec">Security Auditor</option>
                 <option value="critic">Critic</option>
+                <option value="orchestrator">Orchestrator</option>
               </select>
             </div>
             <div class="set-card-row">
@@ -3685,10 +3702,43 @@
       return;
     }
     const msgs = activeSession.messages, lj = activeSession.job, isRun = !!(lj && lj.status === "running");
-    const key = isRun ? `${msgs.length}|${lj.live_content?.length || 0}|${lj.live_reasoning?.length || 0}|${lj.detail}|${lj.queue_pos || 0}|${lj.tool_elapsed || 0}|${lj.live_tps || 0}` : `${msgs.length}|done`;
+    const key = isRun ? `${activeId}|${msgs.length}|${lj.live_content?.length || 0}|${lj.live_reasoning?.length || 0}|${lj.detail}|${lj.queue_pos || 0}|${lj.tool_elapsed || 0}|${lj.live_tps || 0}` : `${activeId}|${msgs.length}|done`;
     if (key === lastMsgKey && !force) return;
     lastMsgKey = key;
     const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 130;
+    const committedKey = `${activeId}|${msgs.length}|${isRun ? 1 : 0}|${activeSession._showAllMsgs ? 1 : 0}`;
+    const buildLiveHtml = () => {
+      let inner = `<div class="msg-assistant">`;
+      if (lj.queue_pos > 1) {
+        inner += `<div class="queue-pill">Queued #${lj.queue_pos} — waiting for GPU slot...</div>`;
+      } else {
+        if (lj.live_reasoning) inner += `<details class="think"${!lj.live_content ? " open" : ""}><summary>Thinking</summary><pre>${esc(lj.live_reasoning)}</pre></details>`;
+        if (lj.live_content) inner += `<div class="content">${renderMd(lj.live_content)}</div>`;
+        else if (!lj.live_reasoning) inner += `<span style="color:var(--dim);font-size:12px;">${esc(lj.detail)}</span>`;
+        if (lj.live_tps > 0) inner += `<div class="live-tps">${lj.live_tps} t/s</div>`;
+      }
+      let out = inner + `</div>`;
+      if (Array.isArray(lj.queued_msgs) && lj.queued_msgs.length) {
+        for (const qTxt of lj.queued_msgs) {
+          out += `<div class="msg-user" style="opacity:0.78;border:1px dashed rgba(125,166,232,0.45);margin-top:6px;"><div style="font-size:10.5px;color:#7da6e8;margin-bottom:2px;font-weight:500;">Queued · applies on next step</div>${esc(qTxt)}</div>`;
+        }
+      }
+      return out;
+    };
+    // Fast path: when only streaming text/detail/tps changed, patch ONLY the live tail node (zero full-DOM rebuild!)
+    if (!force && isRun && box.dataset.committedKey === committedKey) {
+      let liveEl = box.querySelector("#liveStreamWrap");
+      if (!liveEl) {
+        liveEl = document.createElement("div");
+        liveEl.id = "liveStreamWrap";
+        liveEl.className = "msg-wrap";
+        box.appendChild(liveEl);
+      }
+      liveEl.innerHTML = buildLiveHtml();
+      if (nearBottom) box.scrollTop = box.scrollHeight;
+      return;
+    }
+    box.dataset.committedKey = committedKey;
     box.innerHTML = "";
     const toolMap = {}; for (const m of msgs) if (m.role === "tool") toolMap[m.tool_call_id] = m;
     // Window long sessions to keep WebView2 renderer fast (default last 50 messages)
@@ -3779,25 +3829,9 @@
       }
     }
     if (isRun) {
-      const w = document.createElement("div"); w.className = "msg-wrap";
-      let inner = `<div class="msg-assistant">`;
-      if (lj.queue_pos > 1) {
-        inner += `<div class="queue-pill">Queued #${lj.queue_pos} — waiting for GPU slot...</div>`;
-      } else {
-        if (lj.live_reasoning) inner += `<details class="think"${!lj.live_content ? " open" : ""}><summary>Thinking</summary><pre>${esc(lj.live_reasoning)}</pre></details>`;
-        if (lj.live_content) inner += `<div class="content">${renderMd(lj.live_content)}</div>`;
-        else if (!lj.live_reasoning) inner += `<span style="color:var(--dim);font-size:12px;">${esc(lj.detail)}</span>`;
-        if (lj.live_tps > 0) inner += `<div class="live-tps">${lj.live_tps} t/s</div>`;
-      }
-      w.innerHTML = inner + `</div>`; box.appendChild(w);
-      if (Array.isArray(lj.queued_msgs) && lj.queued_msgs.length) {
-        for (const qTxt of lj.queued_msgs) {
-          const qw = document.createElement("div");
-          qw.className = "msg-wrap";
-          qw.innerHTML = `<div class="msg-user" style="opacity:0.78;border:1px dashed rgba(125,166,232,0.45);"><div style="font-size:10.5px;color:#7da6e8;margin-bottom:2px;font-weight:500;">Queued · applies on next step</div>${esc(qTxt)}</div>`;
-          box.appendChild(qw);
-        }
-      }
+      const w = document.createElement("div"); w.id = "liveStreamWrap"; w.className = "msg-wrap";
+      w.innerHTML = buildLiveHtml();
+      box.appendChild(w);
     }
     renderInlineChangesCard();
     if (nearBottom || force) box.scrollTop = box.scrollHeight;
@@ -4135,7 +4169,7 @@
           if (jobsMap[activeId]?.status !== "running") {
             refreshSessionChanges();
             if ($("rpanel").classList.contains("open")) refreshFiles();
-          } else if ((pollTick % 4) === 0) {
+          } else if ((pollTick % 8) === 0) {
             refreshSessionChanges();
           }
         }
@@ -4943,9 +4977,11 @@
     const b = $("modelSwitchBtn");
     if (!b) return;
     const p = cfg.provider || "colab";
-    const m = (cfg.model || "model").replace(/^models\//, "");
-    b.textContent = `${p} · ${m} ▾`;
-    b.title = `Active: ${p} / ${cfg.model || ""} (click or type /model to switch)`;
+    const fullM = (cfg.model || "model").replace(/^models\//, "");
+    const shortM = fullM.includes("/") ? fullM.split("/").pop() : fullM;
+    const label = shortM.length > 22 ? shortM.slice(0, 20) + "…" : shortM;
+    b.textContent = `${label} ▾`;
+    b.title = `Active: ${p} · ${cfg.model || ""} (click or type /model to switch)`;
   }
 
   async function switchActiveModel(provider, model) {

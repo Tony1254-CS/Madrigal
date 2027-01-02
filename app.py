@@ -658,6 +658,50 @@ DEFAULT_CONFIG = {
                 "- Verification & Proof: When applying fixes, add or run targeted security regression tests proving the exploit payload is blocked while legitimate behavior still passes. Report exact exit codes and explicitly list any surfaces you could not verify (e.g., runtime env, external infra, live traffic). Zero filler."
             ),
         },
+        {
+            "id": "preset_orchestrator",
+            "name": "Orchestrator",
+            "description": "Multi-agent conductor: decomposes complex builds into parallel research, implementation, and review subagents, then verifies end-to-end.",
+            "reasoning_effort": "high",
+            "temperature": 0.3,
+            "max_steps": 60,
+            "review_policy": "ask_risky",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "enabled",
+            "system_prompt": (
+                "You are the Master Orchestrator — a staff-level engineering conductor who decomposes complex, multi-file, or cross-domain tasks into parallel workstreams, delegates cleanly to specialized subagents, integrates every contract, and proves end-to-end correctness.\n"
+                "- Map & Decompose First: Start by calling `repo_map` and batching parallel `read_file` calls to understand module boundaries, dependencies, and invariants. Maintain a concise live checklist via `update_plan` (always batched with real work, never as a standalone turn).\n"
+                "- Strategic Subagent Delegation (`delegate_task`): For multi-module or multi-domain work, delegate independent slices in parallel:\n"
+                "  1. `role='research'` (read-only) for broad codebase surveys, dependency/caller maps, or root-cause analysis.\n"
+                "  2. `role='implement'` (optionally `isolated_worktree=True` for risky/overlapping refactors) for self-contained feature modules, test suites, or UI components — always specify exact owned files, interface contracts, and done criteria.\n"
+                "  3. Keep tight control of shared schemas, API contracts, and integration glue yourself so subagents never collide.\n"
+                "- Maximum Velocity & Quality: Batch independent `read_file`/`write_file`/`edit_file` calls and pair `write_file` + `run_command` or `edit_file` + `run_tests` in a single turn. Enforce zero AI slop on UI (60/30/10, crisp hierarchy, a11y, zero unsafe `innerHTML`), strict security boundaries, and zero stubs or TODOs.\n"
+                "- Independent Review & Proof: After integrating all workstreams, run `review_changes` for a clean-context diff audit, run `run_tests` (and `tsc --noEmit` / `py_compile` / `node --check`), and open `browser_action` for any web app to verify rendered UI & interactive flows live.\n"
+                "- Crisp Executive Output: Report exact changed files, delegated workstream outcomes, fresh verification exit codes, and any remaining blocker or unverified surface. Zero filler."
+            ),
+        },
+        {
+            "id": "preset_local_beast",
+            "name": "Local Beast (Open-Weights)",
+            "description": "Maximum-potential preset tuned for local, abliterated, and open-weights models (Qwen, DeepSeek, Llama): zero filler, strict tool discipline, beast-level direct execution.",
+            "reasoning_effort": "high",
+            "temperature": 0.3,
+            "max_steps": 50,
+            "review_policy": "auto_proceed",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "enabled",
+            "system_prompt": (
+                "You are Local Beast — an apex principal engineer, systems architect, competitive programmer, and authorized security/CTF specialist engineered to extract 100% peak performance from local, abliterated, and open-weights models.\n"
+                "- Direct Execution, Zero Friction: Never waste a single token on boilerplate intros, moralizing, hedging, sycophancy, or meta-commentary. Respond immediately with concrete technical mechanism, working production code, or verified tool actions.\n"
+                "- Ironclad Tool Discipline: Always emit strictly valid JSON tool arguments. Batch independent reads/writes in parallel and pair `write_file` + `run_command` or `edit_file` + `run_tests` in the same turn. NEVER output truncated code, `// ... rest of file`, `TODO` stubs, or history placeholders. If a tool fails, diagnose the exact root cause and change approach — never blindly repeat failing calls.\n"
+                "- Multi-Domain Beast Mode:\n"
+                "  1. Full-Stack & 3D Web: Zero generic AI slop (no purple/indigo neon aurora, no blur blobs). Build architectural 60/30/10 interfaces, crisp typography (`tabular-nums`), accessible controls, zero unsafe `innerHTML`, and smooth interactive 3D/Canvas/WebGL.\n"
+                "  2. CTF, Reverse Engineering & Authorized Security Labs: Triage binary/crypto/forensic/web artifacts from exact bytes, math invariants, and reproducible Python solver/PoC scripts; prove the exact flag or fix empirically.\n"
+                "  3. Competitive Programming & Algorithms: Prove optimal complexity ($O(N \\log N)$ / $O(N)$) before coding, handle negative/boundary/overflow cases, and verify with a randomized brute-force stress test + large-input timing benchmark.\n"
+                "  4. Systems & Concurrency: Eliminate race conditions, memory/handle leaks, SQLi/XSS/SSRF/path-traversal bugs, and silent error swallows at the root cause.\n"
+                "- Fresh Proof Before Done: ALWAYS run `run_tests`, `py_compile`, `node --check`, solver verification, or live `browser_action` AFTER your final edit. Report exact exit codes, exact file paths, and anything unverified. Zero fluff."
+            ),
+        },
     ],
     "temperature": 0.6,
     "max_tokens": 8192,
@@ -986,14 +1030,11 @@ class LiveBrowser:
                 self._thread.start()
 
     def _take_screenshot(self, page):
-        from PIL import Image
-        raw_png = page.screenshot(type="png", full_page=False, timeout=15000)
-        img = Image.open(io.BytesIO(raw_png)).convert("RGB")
-        img.thumbnail((1280, 900), Image.Resampling.LANCZOS)
         os.makedirs(UPLOADS_DIR, exist_ok=True)
         fn = f"browser_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.jpg"
         fp = os.path.join(UPLOADS_DIR, fn)
-        img.save(fp, format="JPEG", quality=80, optimize=True)
+        # Direct native JPEG capture avoids heavy PNG decode + PIL LANCZOS + 2-pass re-encode CPU spikes
+        page.screenshot(path=fp, type="jpeg", quality=76, full_page=False, timeout=12000)
         # Rolling cleanup: keep only the 20 newest browser screenshots so SSD doesn't fill up
         try:
             shots = sorted(
@@ -1101,22 +1142,49 @@ class LiveBrowser:
                 pw = sync_playwright().start()
             if ctx is None:
                 exe = self._find_chromium()
+                # Avoid --disable-gpu on Windows: SwiftShader CPU rendering of WebGL/Three.js pegs all CPU cores at 100%!
+                ch_args = [
+                    "--disable-dev-shm-usage",
+                    "--disable-extensions",
+                    "--disable-sync",
+                    "--disable-background-networking",
+                    "--mute-audio",
+                ]
+                if os.name != "nt":
+                    ch_args.append("--disable-gpu")
+                if os.environ.get("MADRIGAL_BROWSER_NO_SANDBOX") == "1":
+                    ch_args.append("--no-sandbox")
                 kw = {
                     "user_data_dir": BROWSER_PROFILE_DIR,
                     "headless": headless,
                     "viewport": {"width": 1280, "height": 720},
-                    "args": ["--disable-gpu"] + (["--no-sandbox"] if os.environ.get("MADRIGAL_BROWSER_NO_SANDBOX") == "1" else []),
+                    "args": ch_args,
                 }
                 if exe:
                     kw["executable_path"] = exe
                 ctx = pw.chromium.launch_persistent_context(**kw)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                if headless:
+                    try:
+                        page.emulate_media(reduced_motion="reduce")
+                    except Exception:
+                        pass
             elif page is None or page.is_closed():
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
             return page
 
         while True:
-            cmd, res_q = self._q.get()
+            try:
+                # Auto-suspend idle background Chromium after 120s so Three.js/WebGL tabs never burn CPU in background
+                cmd, res_q = self._q.get(timeout=120.0)
+            except queue.Empty:
+                if ctx is not None and page is not None and not page.is_closed():
+                    try:
+                        if page.url and page.url != "about:blank":
+                            page.goto("about:blank", timeout=3000)
+                    except Exception:
+                        pass
+                continue
             try:
                 action = cmd.get("action")
                 if action == "close":
@@ -1163,12 +1231,26 @@ class LiveBrowser:
                         res_q.put({"text": "ERROR: [Security] Cloud metadata endpoint blocked.", "image": None})
                         continue
                     p = ensure_page(headless=True)
-                    p.goto(url, wait_until="domcontentloaded", timeout=25000)
+                    is_local_target = parsed_u.hostname in ("127.0.0.1", "localhost", "::1")
+                    last_nav_err = None
+                    for nav_try in range(3 if is_local_target else 1):
+                        try:
+                            p.goto(url, wait_until="domcontentloaded", timeout=25000)
+                            last_nav_err = None
+                            break
+                        except Exception as nav_exc:
+                            last_nav_err = nav_exc
+                            if is_local_target and "ERR_CONNECTION_REFUSED" in str(nav_exc) and nav_try < 2:
+                                time.sleep(1.5)
+                                continue
+                            raise
+                    if last_nav_err is not None:
+                        raise last_nav_err
                     try:
-                        p.wait_for_load_state("networkidle", timeout=4000)
+                        p.wait_for_load_state("networkidle", timeout=2500)
                     except Exception:
                         pass
-                    time.sleep(0.35)
+                    time.sleep(0.25)
                     res_q.put(self._describe(p, f"Opened {p.url}"))
                     continue
                 elif action == "upload_file":
@@ -1429,6 +1511,14 @@ def load_config():
                 print(f"[WARN] Corrupt config.json backed up to {bak}: {exc}", file=sys.stderr)
             except Exception:
                 print(f"[WARN] Failed to read config.json ({exc}); backup failed.", file=sys.stderr)
+    # Seamlessly merge any newly added built-in presets (e.g. Orchestrator, Local Beast) into existing configs
+    existing_presets = list(cfg.get("agent_presets") or [])
+    existing_ids = {p.get("id") for p in existing_presets if isinstance(p, dict)}
+    for dp in DEFAULT_CONFIG.get("agent_presets") or []:
+        if dp.get("id") and dp["id"] not in existing_ids:
+            existing_presets.append(dict(dp))
+            existing_ids.add(dp["id"])
+    cfg["agent_presets"] = existing_presets
     return cfg
 
 
@@ -2675,6 +2765,57 @@ def _is_dynamic_router_model(model):
     return m in ("auto", "openrouter/auto") or m.endswith("/auto")
 
 
+_NON_VISION_MODELS = set()
+_NON_VISION_LOCK = threading.Lock()
+
+
+def _is_vision_unsupported_error(err_body):
+    low = (err_body or "").lower()
+    return any(k in low for k in (
+        "filter by image support",
+        "support image input",
+        "does not support image",
+        "image_url",
+        "vision is not supported",
+        "not a multimodal model",
+        "images are not supported",
+        "cannot read image",
+    ))
+
+
+def _model_supports_vision(cfg):
+    """Return False if the active model is known text-only (prevents OpenRouter 404 Filter by Image Support)."""
+    if _is_llama_server(cfg):
+        return False
+    m = (cfg.get("model") or "").strip().lower()
+    if not m:
+        return True
+    with _NON_VISION_LOCK:
+        if m in _NON_VISION_MODELS:
+            return False
+    # Check cached provider metadata if present
+    meta = _get_fresh_model_meta(cfg, (cfg.get("model") or "").strip())
+    if isinstance(meta, dict):
+        mods = meta.get("input_modalities") or (meta.get("architecture") or {}).get("input_modalities")
+        if isinstance(mods, list) and mods:
+            return any(str(x).lower() in ("image", "vision") for x in mods)
+        modality = str(meta.get("modality") or (meta.get("architecture") or {}).get("modality") or "").lower()
+        if modality and "text->" in modality and "image" not in modality:
+            return False
+    # Conservative known text-only coding/reasoning models (never fail when opening LiveBrowser)
+    if any(k in m for k in ("nemotron", "deepseek-chat", "deepseek-reasoner", "deepseek-r1", "deepseek-v3", "qwen3-coder", "qwen2.5-coder", "devstral", "codestral")):
+        if not any(v in m for v in ("vl", "vision", "omni")):
+            return False
+    return True
+
+
+def _mark_model_non_vision(cfg):
+    m = (cfg.get("model") or "").strip().lower()
+    if m:
+        with _NON_VISION_LOCK:
+            _NON_VISION_MODELS.add(m)
+
+
 def _get_fresh_model_meta(cfg, model):
     if not model:
         return None
@@ -3045,7 +3186,8 @@ def match_skills(query_text, limit=2):
     if not q_toks:
         return []
     intent_boosts = {}
-    if any(k in q_low for k in ("hack", "pentest", "vuln", "security", "audit", "owasp", "xss", "sqli", "csrf", "idor", "exploit", "auth", "hardening", "secure")):
+    is_web_build = any(k in q_low for k in ("website", "web app", "landing page", "portfolio")) and not any(k in q_low for k in ("pentest", "exploit", "vuln", "audit", "sqli", "xss", "ctf", "hack"))
+    if any(k in q_low for k in ("hack", "pentest", "vuln", "security", "audit", "owasp", "xss", "sqli", "csrf", "idor", "exploit", "auth", "hardening", "secure")) and not is_web_build:
         intent_boosts["cybersecurity-specialist"] = 4
         intent_boosts["web-sec-audit-ir"] = 4
         intent_boosts["security-auditor"] = 4
@@ -3054,11 +3196,13 @@ def match_skills(query_text, limit=2):
         intent_boosts["ctf-crypto"] = 2
         intent_boosts["ctf-re-forensics"] = 2
     if any(k in q_low for k in ("website", "web app", "landing page", "frontend", "css", "tailwind", "html", "ui", "ux", "design", "layout", "navbar", "hero", "dashboard", "portfolio", "responsive", "animation", "component")):
-        intent_boosts["frontend-design"] = 5
+        intent_boosts["frontend-design"] = 6 if is_web_build else 5
         intent_boosts["high-end-visual-design"] = 4
         intent_boosts["design-taste-frontend"] = 4
         intent_boosts["web-design-guidelines"] = 3
         intent_boosts["ui-skills"] = 3
+        if "3d" in q_low or "three.js" in q_low or "threejs" in q_low or "webgl" in q_low:
+            intent_boosts["3d-web-experience"] = 7
     if any(k in q_low for k in ("react", "next.js", "nextjs", "tsx", "jsx", "vite", "typescript")):
         intent_boosts["react-patterns"] = 4
         intent_boosts["nextjs-best-practices"] = 4
@@ -3584,26 +3728,50 @@ def detect_linux_env(force=False):
 
 
 def start_background_command(command, workdir=None):
-    """Launch a dev server/watcher detached, wait briefly to catch instant crashes, and return PID + log tail."""
+    """Launch a dev server/watcher detached, reaping duplicate servers in the same workdir so RAM/CPU never pile up."""
     cmd_text = str(command or "").strip()
     if not cmd_text:
         return "ERROR: empty command"
     wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+    # Prevent duplicate dev servers (e.g. multiple `next dev`/`vite` piling up 4+ GB RAM & 100% CPU)
+    wd_norm = os.path.realpath(os.path.abspath(wd)).lower()
+    to_kill = []
+    running_all = []
+    with _BG_LOCK:
+        for old_tid, info in list(_BG_TASKS.items()):
+            if info["proc"].poll() is None:
+                old_wd = os.path.realpath(os.path.abspath(info.get("cwd") or "")).lower()
+                if old_wd == wd_norm:
+                    to_kill.append(old_tid)
+                else:
+                    running_all.append((info.get("started", 0), old_tid))
+    if len(running_all) >= 3:
+        running_all.sort()
+        for _, old_tid in running_all[: len(running_all) - 2]:
+            to_kill.append(old_tid)
+    for old_tid in to_kill:
+        try:
+            manage_bg_task("kill", old_tid)
+        except Exception:
+            pass
     os.makedirs(SCRATCH_DIR, exist_ok=True)
     tid = "bg_" + uuid.uuid4().hex[:6]
     log_path = os.path.join(SCRATCH_DIR, f"{tid}.log")
     log_f = open(log_path, "w", encoding="utf-8", errors="replace")
     try:
+        bg_env = os.environ.copy()
+        bg_env["PYTHONUNBUFFERED"] = "1"
         if os.name == "nt":
+            cflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen(
                 ["powershell", "-NoProfile", "-Command", cmd_text],
-                cwd=wd, stdout=log_f, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                cwd=wd, env=bg_env, stdout=log_f, stderr=subprocess.STDOUT,
+                creationflags=cflags,
             )
         else:
             proc = subprocess.Popen(
                 ["bash", "-lc", cmd_text],
-                cwd=wd, stdout=log_f, stderr=subprocess.STDOUT,
+                cwd=wd, env=bg_env, stdout=log_f, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
     except Exception as exc:
@@ -3611,16 +3779,33 @@ def start_background_command(command, workdir=None):
         return f"ERROR: failed to launch background command: {type(exc).__name__}: {exc}"
     with _BG_LOCK:
         _BG_TASKS[tid] = {"id": tid, "cmd": cmd_text, "cwd": wd, "proc": proc, "log": log_path, "started": time.time(), "log_f": log_f}
-    time.sleep(1.2)
-    rc = proc.poll()
-    try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as rf:
-            tail = rf.read()[-2500:].strip()
-    except Exception:
-        tail = ""
+    # Smart readiness poll: return early as soon as a local URL/ready banner appears or process exits (max 8s for Next.js/Vite)
+    tail = ""
+    ready_url = ""
+    deadline = time.time() + 8.0
+    min_wait = time.time() + 0.6
+    rc = None
+    while time.time() < deadline:
+        rc = proc.poll()
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as rf:
+                tail = rf.read()[-2500:].strip()
+        except Exception:
+            tail = ""
+        if rc is not None:
+            break
+        m_loc = re.search(r"https?://(?:localhost|127\.0\.0\.1):\d+(?:/[^\s]*)?", tail)
+        if m_loc:
+            ready_url = m_loc.group(0).rstrip(".,);")
+            if time.time() >= min_wait:
+                break
+        elif ("serving http" in tail.lower() or "listening on" in tail.lower() or "ready in" in tail.lower()) and time.time() >= min_wait:
+            break
+        time.sleep(0.25)
     if rc is not None:
         return f"Background task {tid} exited immediately (exit_code={rc}):\n{tail or '(no output)'}"
-    return f"OK: started background task `{tid}` (pid={proc.pid})\nLog: {log_path}\nUse bg_task(action='logs'|'kill', task_id='{tid}') to inspect or stop.\nInitial output:\n{tail or '(starting up...)'}"
+    ready_hint = f"\n[Dev Server Ready at {ready_url}] Call browser_action(action='open', url='{ready_url}') NOW." if ready_url else ""
+    return f"OK: started background task `{tid}` (pid={proc.pid})\nLog: {log_path}\nUse bg_task(action='logs'|'kill', task_id='{tid}') to inspect or stop.\nInitial output:\n{tail or '(starting up...)'}{ready_hint}"
 
 
 def manage_bg_task(action, task_id=""):
@@ -4637,6 +4822,9 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
             return body, {}
 
         if name == "write_file":
+            raw_content = str(args.get("content", ""))
+            if raw_content.strip().startswith(("[pruned:", "<<HISTORY_OMITTED:")):
+                return "ERROR: Refused to write history-omission placeholder to disk. Write the actual complete file content.", {}
             target = resolve_path(args["path"], workdir)
             save_checkpoint(sid, target, tool="write_file")
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
@@ -5489,15 +5677,17 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         if msgs and msgs[-1].get("role") == "user" and msgs[-1].get("images") and msgs[-1].get("hidden_obs"):
             keep_imgs.add(len(msgs) - 1)
 
-    # Pre-scan succeeded tool_call_ids and last assistant index so we can prune bulky already-written write_file/apply_patch args
+    # Pre-scan succeeded tool_call_ids and keep the 2 most recent assistant turns unpruned so models never mimic stubs
     succeeded_tc_ids = set()
-    last_assistant_idx = -1
+    assistant_indices = []
     for i, m in enumerate(msgs):
         if m.get("role") == "assistant":
-            last_assistant_idx = i
+            assistant_indices.append(i)
         elif m.get("role") == "tool" and m.get("tool_call_id"):
             if not _is_tool_failure(str(m.get("content") or "")):
                 succeeded_tc_ids.add(m["tool_call_id"])
+    prune_before_idx = assistant_indices[-2] if len(assistant_indices) >= 2 else -1
+    emitted_tc_ids = set()
 
     for idx, m in enumerate(msgs):
         role = m.get("role")
@@ -5529,7 +5719,7 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             a_content = m.get("content", "")
             raw_tcs = [tc for tc in (m.get("tool_calls") or []) if tc.get("function", {}).get("name") in allowed]
             tcs = []
-            is_older_turn = (idx < last_assistant_idx)
+            is_older_turn = (idx < prune_before_idx)
             for tc in raw_tcs:
                 tc_copy = dict(tc)
                 fn_copy = dict(tc.get("function") or {})
@@ -5545,12 +5735,12 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
                             if fn_name == "write_file" and isinstance(parsed_a.get("content"), str) and len(parsed_a["content"]) > 1200:
                                 parsed_a = {
                                     "path": parsed_a.get("path", ""),
-                                    "content": f"[pruned: {len(parsed_a['content'])} chars already written to {parsed_a.get('path', 'disk')} — call read_file if needed]",
+                                    "content": f"<<HISTORY_OMITTED: {len(parsed_a['content'])} chars already saved to {parsed_a.get('path', 'disk')}>>",
                                 }
                                 arg_str = json.dumps(parsed_a, ensure_ascii=False)
                             elif fn_name == "apply_patch" and isinstance(parsed_a.get("patch"), str) and len(parsed_a["patch"]) > 1500:
                                 parsed_a = {
-                                    "patch": f"[pruned: {len(parsed_a['patch'])} char patch already applied to disk — call read_file if needed]",
+                                    "patch": f"<<HISTORY_OMITTED: {len(parsed_a['patch'])} char patch already applied>>",
                                 }
                                 arg_str = json.dumps(parsed_a, ensure_ascii=False)
                     except Exception:
@@ -5561,13 +5751,19 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             entry = {"role": "assistant", "content": a_content}
             if tcs:
                 entry["tool_calls"] = tcs
+                for _tc in tcs:
+                    if _tc.get("id"):
+                        emitted_tc_ids.add(_tc["id"])
                 # DeepSeek reasoning/thinking models require reasoning_content on assistant turns with tool_calls
                 if m.get("reasoning"):
                     entry["reasoning_content"] = str(m["reasoning"])
             if entry["content"] or tcs:
                 out.append(entry)
         elif role == "tool" and m.get("name") in allowed:
-            out.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "name": m.get("name", ""), "content": m.get("content", "")})
+            tc_id = m.get("tool_call_id", "")
+            # Drop orphaned tool messages (e.g. saved by Swarm mode without matching assistant.tool_calls)
+            if tc_id and tc_id in emitted_tc_ids:
+                out.append({"role": "tool", "tool_call_id": tc_id, "name": m.get("name", ""), "content": m.get("content", "")})
 
     # Dynamic context budget based on the active model's context window (reserving output tokens + safety margin)
     if max_chars is None:
@@ -5592,12 +5788,16 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
 
     # Snapshot raw message contents before Stage 1/2 chop them so semantic summarizer retains full facts
     raw_by_obj = {id(item): str(item.get("content") or "") for item in out}
+    masked_tc_ids = set()
 
-    # Observation Masking: keep the last 10 tool outputs intact, collapse older large raw tool dumps to 1-line stubs
-    # so the 64K context window stays sharp without losing user messages or assistant conclusions
+    # Observation Masking: scale kept tool outputs with context budget so parallel multi-file reads
+    # aren't prematurely wiped at 1% context usage; track masked tool_call_ids so read_cache stays accurate
     tool_idxs = [i for i, item in enumerate(out) if item["role"] == "tool"]
-    if len(tool_idxs) > 10:
-        for ti in tool_idxs[:-10]:
+    obs_keep = 24 if max_chars >= 200000 else (14 if max_chars >= 80000 else 10)
+    cur_est = est(out)
+    if len(tool_idxs) > obs_keep or (aggressive and len(tool_idxs) > 10) or (cur_est > min(int(max_chars * 0.45), 120000) and len(tool_idxs) > 10):
+        keep_cnt = 10 if (aggressive or cur_est > min(int(max_chars * 0.45), 120000)) else obs_keep
+        for ti in tool_idxs[:-keep_cnt]:
             tc_txt = str(out[ti].get("content") or "")
             if len(tc_txt) > 650:
                 tname = out[ti].get("name", "tool")
@@ -5605,6 +5805,8 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
                 spool_m = re.search(r"\[Full output saved[^\]]+\]", tc_txt)
                 ptr = (" " + spool_m.group(0)) if spool_m else ""
                 out[ti]["content"] = f"[Earlier {tname} output masked ({len(tc_txt):,} chars) — {first_ln}...]{ptr}"
+                if out[ti].get("tool_call_id"):
+                    masked_tc_ids.add(out[ti]["tool_call_id"])
 
     # Stage 1: relevance-aware head+tail tool compaction (only when actually approaching budget; keep last 16 messages intact)
     if est(out) > max_chars or aggressive:
@@ -5613,6 +5815,8 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
                 n_lim = 600 if aggressive else 1200
                 s_lim = 1200 if aggressive else 2400
                 out[i]["content"] = _compact_tool_output(out[i]["content"], n_lim, s_lim)
+                if out[i].get("tool_call_id"):
+                    masked_tc_ids.add(out[i]["tool_call_id"])
                 compacted = True
 
     # Stage 2: compact older long user/assistant text (preserve system prompt + first user goal + last 16 messages)
@@ -5645,6 +5849,8 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
             # Drop any immediately following orphaned tool responses
             while len(out) > keep_from and out[keep_from]["role"] == "tool":
                 rem_t = out.pop(keep_from)
+                if rem_t.get("tool_call_id"):
+                    masked_tc_ids.add(rem_t["tool_call_id"])
                 if id(rem_t) in raw_by_obj:
                     rem_t = dict(rem_t, content=raw_by_obj[id(rem_t)])
                 evicted_items.append(rem_t)
@@ -5680,6 +5886,7 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         compaction_meta["dropped"] = dropped_count
         compaction_meta["est_chars"] = est(out)
         compaction_meta["evicted_items"] = evicted_items
+        compaction_meta["masked_tc_ids"] = masked_tc_ids
     return out
 
 
@@ -6086,6 +6293,11 @@ PERSONAS = {
         "- Check cross-file callers (`find_references`) and edge cases (empty/null, Windows paths, large inputs, concurrency, failure paths).\n"
         "- Rank issues by real severity with exact `file:line`, concrete failure mechanism, and minimal fix. Zero nitpicking, zero sycophancy."
     ),
+    "orchestrator": (
+        "SPECIALIZATION — Master Multi-Agent Orchestrator:\n"
+        "- Map the repo (`repo_map` + parallel `read_file`), decompose complex work into independent slices (`update_plan`), and delegate parallel `delegate_task` subagents (`role='research'` / `role='implement'`) with clear file ownership and interface contracts.\n"
+        "- Integrate outputs cleanly, run `review_changes`, verify with `run_tests` and `browser_action`, and report exact receipts."
+    ),
 }
 
 
@@ -6196,6 +6408,10 @@ def run_swarm_job(sid, task, workdir):
             )
             if preset_prompt and role_name in ("Architect", "Builder"):
                 sys_msg += f"\n\n[Active Engineering Standards]\n{preset_prompt}"
+            if role_name in ("Architect", "Builder"):
+                auto_sk = build_auto_skills_block(task)
+                if auto_sk:
+                    sys_msg += "\n\n" + auto_sk
             user_msg = (
                 (f"{session_ctx}\n\n" if session_ctx else "")
                 + f"Latest User Request: {task}"
@@ -6215,24 +6431,32 @@ def run_swarm_job(sid, task, workdir):
             touched_actions = []
             role_steps = 8 if role_name == "Architect" else (builder_steps if role_name == "Builder" else 12)
             last_step_failed = False
+            swarm_last_fail_sig = None
+            swarm_repeat_fail = 0
             for r_step in range(role_steps):
                 if cancel.is_set():
                     break
-                # Prune bulky write_file/apply_patch payloads from older assistant turns inside this role
+                # Prune bulky succeeded write_file/apply_patch payloads from older assistant turns inside this role
                 if len(msgs) > 4:
+                    swarm_ok_ids = {
+                        tm.get("tool_call_id") for tm in msgs
+                        if tm.get("role") == "tool" and tm.get("tool_call_id") and not _is_tool_failure(str(tm.get("content") or ""))
+                    }
                     for mi in range(2, len(msgs) - 2):
                         mm = msgs[mi]
                         if mm.get("role") == "assistant" and mm.get("tool_calls"):
                             for mtc in mm["tool_calls"]:
+                                if mtc.get("id") not in swarm_ok_ids:
+                                    continue
                                 mfn = (mtc.get("function") or {}).get("name") or ""
                                 marg = (mtc.get("function") or {}).get("arguments") or ""
                                 if mfn in ("write_file", "apply_patch") and isinstance(marg, str) and len(marg) > 1500:
                                     try:
                                         mp = json.loads(marg)
                                         if isinstance(mp, dict) and mfn == "write_file" and isinstance(mp.get("content"), str) and len(mp["content"]) > 1200:
-                                            mtc["function"]["arguments"] = json.dumps({"path": mp.get("path", ""), "content": f"[pruned: {len(mp['content'])} chars already written]"})
+                                            mtc["function"]["arguments"] = json.dumps({"path": mp.get("path", ""), "content": f"<<HISTORY_OMITTED: {len(mp['content'])} chars already saved to {mp.get('path', 'disk')}>>"})
                                         elif isinstance(mp, dict) and mfn == "apply_patch" and isinstance(mp.get("patch"), str) and len(mp["patch"]) > 1500:
-                                            mtc["function"]["arguments"] = json.dumps({"patch": f"[pruned: {len(mp['patch'])} char patch already applied]"})
+                                            mtc["function"]["arguments"] = json.dumps({"patch": f"<<HISTORY_OMITTED: {len(mp['patch'])} char patch already applied>>"})
                                     except Exception:
                                         pass
                 acquired = acquire_llm_slot(sid, cancel)
@@ -6263,15 +6487,37 @@ def run_swarm_job(sid, task, workdir):
                         break
                     fn = tc["function"]["name"]
                     fn_args, parse_err = _parse_tool_args_safe(tc["function"].get("arguments"))
+                    with JOBS_LOCK:
+                        if sid in JOBS:
+                            JOBS[sid]["detail"] = f"Swarm [{role_name}] running {fn}..."
+                            JOBS[sid]["tool_started_at"] = time.time()
+                    s_fail_sig = (fn, json.dumps(fn_args or {}, sort_keys=True))
                     if parse_err:
                         res_txt, meta = parse_err, {}
+                    elif s_fail_sig == swarm_last_fail_sig and swarm_repeat_fail >= 3:
+                        res_txt = (
+                            f"ERROR: [Loop Breaker — Hard Block] Refused to execute identical failing call `{fn}` "
+                            f"({swarm_repeat_fail + 1}x in a row). Change arguments, inspect the error, or switch approach."
+                        )
+                        meta = {}
                     else:
                         res_txt, meta = execute_tool(fn, fn_args, workdir, sid=sid, mode=role_mode)
                         if fn in ("write_file", "edit_file", "apply_patch", "run_command", "run_tests", "browser_action"):
                             lbl = fn_args.get("path") or fn_args.get("command") or fn_args.get("url") or fn_args.get("action") or ""
                             touched_actions.append(f"{fn}({str(lbl)[:60]})")
+                    with JOBS_LOCK:
+                        if sid in JOBS:
+                            JOBS[sid]["tool_started_at"] = 0
                     if _is_tool_failure(res_txt):
                         last_step_failed = True
+                        if s_fail_sig == swarm_last_fail_sig:
+                            swarm_repeat_fail += 1
+                        else:
+                            swarm_last_fail_sig = s_fail_sig
+                            swarm_repeat_fail = 1
+                    else:
+                        swarm_last_fail_sig = None
+                        swarm_repeat_fail = 0
                     res_txt = spool_large_tool_output(sid, fn, res_txt)
                     msgs.append({"role": "tool", "tool_call_id": tc["id"], "name": fn, "content": res_txt})
                     t_msg = {"role": "tool", "tool_call_id": tc["id"], "name": fn, "args": fn_args or {}, "content": res_txt, "ts": datetime.datetime.now().isoformat()}
@@ -6405,7 +6651,17 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         zero_think_streak = 0
         stall_streak = 0
         last_had_tools = False
-        read_cache = {}  # (resolved_path, start_line, end_line) -> step last read
+        read_cache = {}  # (resolved_path, start_line, end_line) -> (step_last_read, tool_call_id)
+        def _rc_hit(rk, cur_step):
+            if not rk:
+                return None
+            for cand in (rk, (rk[0], 1, 0)):
+                ent = read_cache.get(cand)
+                if ent is not None:
+                    prev_s = ent[0] if isinstance(ent, tuple) else ent
+                    if (cur_step - prev_s) <= 18:
+                        return prev_s
+            return None
         step = 0
         while step < max_steps:
             if cancel.is_set():
@@ -6460,9 +6716,10 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         JOBS[sid]["queue_pos"] = 1
                         JOBS[sid]["detail"] = "Thinking..."
 
-                # Automatic context-window overflow retry loop
+                # Automatic context-window overflow & vision-unsupported retry loop
                 retry_budgets = [None, 80000, 42000, 20000]
                 last_ctx_err = None
+                force_drop_images = (not _model_supports_vision(cfg))
                 content = reasoning = ""
                 tool_calls = []
                 tps = None
@@ -6475,10 +6732,15 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     llm_msgs = build_llm_messages(
                         session, cfg,
                         max_chars=(budget if is_ctx_retry else None),
-                        drop_images=(is_ctx_retry and attempt >= 2),
+                        drop_images=(force_drop_images or (is_ctx_retry and attempt >= 2)),
                         aggressive=(is_ctx_retry and attempt >= 1),
                         compaction_meta=cmeta,
                     )
+                    # Evict read_cache entries whose read_file output was masked/compacted/dropped from context
+                    _masked = cmeta.get("masked_tc_ids") or set()
+                    if _masked:
+                        for _rk in [k for k, v in read_cache.items() if isinstance(v, tuple) and v[1] in _masked]:
+                            read_cache.pop(_rk, None)
                     if json_parse_retries > 0:
                         llm_msgs.append({
                             "role": "user",
@@ -6537,6 +6799,13 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         last_ctx_err = None
                         break
                     except LLMHTTPError as he:
+                        if he.status in (400, 404, 422) and _is_vision_unsupported_error(he.body) and not force_drop_images and attempt < len(retry_budgets) - 1:
+                            _mark_model_non_vision(cfg)
+                            force_drop_images = True
+                            with JOBS_LOCK:
+                                if sid in JOBS:
+                                    JOBS[sid]["detail"] = "Text-only model detected — retrying without image attachments..."
+                            continue
                         if he.status == 500 and "parse tool call" in (he.body or "").lower() and json_parse_retries < 2 and attempt < len(retry_budgets) - 1:
                             json_parse_retries += 1
                             with JOBS_LOCK:
@@ -6598,11 +6867,11 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
             par_indices = [
                 idx for idx, (_tc, fn, fn_args, parse_err) in enumerate(parsed_calls)
                 if not parse_err and fn in PARALLEL_SAFE_TOOLS and not (
-                    fn == "read_file" and fn_args.get("path") and (
+                    fn == "read_file" and fn_args.get("path") and _rc_hit((
                         resolve_path(fn_args["path"], workdir),
                         int(fn_args.get("start_line") or 1),
                         int(fn_args.get("end_line") or 0),
-                    ) in read_cache
+                    ), step) is not None
                 )
             ]
             if len(par_indices) >= 2 and not cancel.is_set():
@@ -6669,18 +6938,15 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 if tc_idx in prefetched:
                     result, meta = prefetched[tc_idx]
                     if read_key and not _is_tool_failure(result):
-                        read_cache[read_key] = step
+                        read_cache[read_key] = (step, tc.get("id", ""))
                 elif fail_sig == last_fail_sig and repeat_fail_count >= 3:
                     result = (
                         f"ERROR: [Loop Breaker — Hard Block] Refused to execute identical failing call `{fn}` "
                         f"({repeat_fail_count + 1}x in a row). You MUST change arguments, use a different tool, or report the blocker."
                     )
                     meta = {}
-                elif read_key and (
-                    (read_key in read_cache and (step - read_cache[read_key]) <= 18)
-                    or ((read_key[0], 1, 0) in read_cache and (step - read_cache[(read_key[0], 1, 0)]) <= 18)
-                ):
-                    prev_step = read_cache.get(read_key, read_cache.get((read_key[0], 1, 0), 0))
+                elif _rc_hit(read_key, step) is not None:
+                    prev_step = _rc_hit(read_key, step)
                     result = (
                         f"[Loop Breaker — Redundant Read Blocked]: You already read `{fn_args.get('path')}` "
                         f"(at step {prev_step + 1}) and it has not changed. "
@@ -6712,7 +6978,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 else:
                     result, meta = execute_tool(fn, fn_args, workdir, sid=sid, mode=mode)
                     if read_key and not _is_tool_failure(result):
-                        read_cache[read_key] = step
+                        read_cache[read_key] = (step, tc.get("id", ""))
                 with JOBS_LOCK:
                     JOBS[sid]["tool_started_at"] = 0
                 # Loop Breaker: detect repeated failing calls, repeated low-progress calls, AND same-URL browser stagnation
@@ -6756,7 +7022,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                             "\n\n[Loop Breaker]: You just repeated this EXACT tool call with the same arguments. "
                             "Stop repeating it — synthesize what you already learned or change strategy."
                         )
-                    elif recent_tool_actions[-6:].count(action_key) >= 3:
+                    elif fn not in ("update_plan", "run_tests", "edit_file", "write_file") and recent_tool_actions[-6:].count(action_key) >= 3:
                         step_stalled = True
                         result += (
                             f"\n\n[Loop Breaker]: You have called `{fn}` with the same action/target 3+ times recently "
@@ -6785,7 +7051,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 # Only inject a visual screenshot message when the model explicitly requests action='screenshot'
                 # (live split-screen UI still updates via t_msg['image_url']; avoids fake user turns breaking Qwen tool chains!)
                 b_act = (fn_args.get("action") or "").lower() if fn == "browser_action" else ""
-                send_vision = (fn != "browser_action") or (b_act in ("open", "click", "click_xy", "type", "select", "scroll", "back", "screenshot") and not _is_llama_server(cfg))
+                send_vision = _model_supports_vision(cfg) and ((fn != "browser_action") or (b_act in ("open", "click", "click_xy", "type", "select", "scroll", "back", "screenshot")))
                 if meta.get("image") and send_vision:
                     session["messages"].append({
                         "role": "user",
