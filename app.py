@@ -2069,7 +2069,7 @@ def save_session(session):
     session["updated_at"] = datetime.datetime.now().isoformat()
     with LOCK:
         p = session_path(session["id"])
-        _atomic_write_json(p, session, indent=2)
+        _atomic_write_json(p, session, indent=None)
         _update_sessions_index_unlocked(session)
     sid = session.get("id")
     if sid:
@@ -7947,7 +7947,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                             "\n\n[Loop Breaker]: You just repeated this EXACT tool call with the same arguments. "
                             "Stop repeating it — synthesize what you already learned or change strategy."
                         )
-                    elif fn not in ("update_plan", "run_tests", "edit_file", "write_file") and recent_tool_actions[-6:].count(action_key) >= 3:
+                    elif fn not in ("update_plan", "run_tests", "edit_file", "write_file", "read_file") and recent_tool_actions[-6:].count(action_key) >= 3:
                         step_stalled = True
                         result += (
                             f"\n\n[Loop Breaker]: You have called `{fn}` with the same action/target 3+ times recently "
