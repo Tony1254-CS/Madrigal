@@ -4467,6 +4467,39 @@ def _find_nearest_file(start_dir, filenames):
     return None, None
 
 
+def _static_file_audit_hints(filepath):
+    """Fast (<3ms) deterministic security & footgun scanner for written/edited files (zero external deps)."""
+    hints = []
+    ext = os.path.splitext(filepath)[1].lower()
+    base = os.path.basename(filepath).lower()
+    try:
+        txt = open(filepath, "r", encoding="utf-8", errors="replace").read()
+    except Exception:
+        return hints
+    if ext == ".py":
+        try:
+            import ast as _ast
+            tree = _ast.parse(txt)
+            for node in _ast.walk(tree):
+                if isinstance(node, _ast.Call):
+                    if isinstance(node.func, _ast.Name) and node.func.id in ("eval", "exec"):
+                        hints.append(f"L{node.lineno}: dangerous `{node.func.id}()` call (code injection risk — use AST parser or safe dispatch)")
+                    elif isinstance(node.func, _ast.Attribute):
+                        if node.func.attr == "execute" and node.args and isinstance(node.args[0], _ast.JoinedStr):
+                            hints.append(f"L{node.lineno}: f-string inside `.execute()` (SQL injection risk — use `?` parameterized placeholders)")
+                        elif node.func.attr == "load" and isinstance(node.func.value, _ast.Name) and node.func.value.id == "yaml":
+                            if not any(kw.arg == "Loader" for kw in node.keywords):
+                                hints.append(f"L{node.lineno}: `yaml.load()` without `SafeLoader` (use `yaml.safe_load`)")
+        except SyntaxError:
+            pass
+        if "subprocess.Popen" in txt and "PIPE" in txt and ".wait(" in txt and ".communicate(" not in txt:
+            hints.append("subprocess.Popen with PIPE + .wait() can deadlock on >64KB output (use .communicate(timeout=...))")
+    elif base == "index.html":
+        if not re.search(r'<link[^>]+rel=["\'](?:shortcut\s+)?icon["\']', txt, re.I):
+            hints.append('index.html missing <link rel="icon" ...> (causes /favicon.ico 404 console error; add inline SVG data-URI favicon)')
+    return hints[:5]
+
+
 def _run_file_diagnostics(filepath, workdir=None):
     """Cross-file LSP-style diagnostics run automatically after every write_file / edit_file.
     Combines fast single-file syntax checks with project-level type/check tools when present
@@ -4566,11 +4599,13 @@ def _run_file_diagnostics(filepath, workdir=None):
         if file_dir.startswith(ck[0]) or ck[0].startswith(file_dir):
             _REPO_MAP_CACHE.pop(ck, None)
     tag = f" ({', '.join(checks_run)})" if checks_run else ""
+    audit_hints = _static_file_audit_hints(filepath) if not issues else []
+    hint_blk = ("\n[Static Audit Hints — review before finishing]\n" + "\n".join(f"- {h}" for h in audit_hints)) if audit_hints else ""
     if issues:
         return f"\n[Diagnostics FAILED{tag} — fix before continuing]\n" + "\n".join(issues)
     if checks_run:
-        return f"\n[Diagnostics: ✓ clean{tag}]"
-    return ""
+        return f"\n[Diagnostics: ✓ clean{tag}]{hint_blk}"
+    return hint_blk
 
 
 def _edit_impact_hint(edited_text, filepath, workdir):
@@ -4750,6 +4785,23 @@ def _apply_single_edit(text, target, replacement):
             return eol.join(new_lines) + trailing, "indent-fuzzy"
         if len(hits2) > 1:
             return None, f"ambiguous ({len(hits2)} fuzzy matches)"
+    # Provide closest matching line hint so agent can fix mismatch without an extra read_file turn
+    first_nonempty = next((ln.strip() for ln in t_lines if ln.strip()), "")
+    if first_nonempty and s_lines:
+        import difflib as _dl
+        best_i, best_r = -1, 0.0
+        for idx, sl in enumerate(s_lines):
+            st = sl.strip()
+            if not st:
+                continue
+            r = _dl.SequenceMatcher(None, first_nonempty[:120], st[:120]).ratio()
+            if r > best_r:
+                best_r, best_i = r, idx
+        if best_i >= 0 and best_r >= 0.45:
+            lo = max(0, best_i - 1)
+            hi = min(len(s_lines), best_i + 3)
+            snip = " | ".join(f"L{k+1}: {s_lines[k].strip()[:75]}" for k in range(lo, hi))
+            return None, f"not found (closest near L{best_i + 1}: {snip})"
     return None, "not found"
 
 
@@ -5516,20 +5568,34 @@ def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
         rev_cfg["temperature"] = 0.2
     rev_cfg["max_tokens"] = min(4096, int(cfg.get("max_tokens", 8192) or 8192))
     focus_line = f"\nExtra focus requested: {focus.strip()}" if (focus or "").strip() else ""
+    # Fast deterministic pre-scan of added diff lines for high-signal security/concurrency footguns
+    pre_flags = []
+    for dln in diff_txt.splitlines():
+        if not dln.startswith("+") or dln.startswith("+++"):
+            continue
+        code = dln[1:]
+        if re.search(r"\b(eval|exec)\s*\(", code):
+            pre_flags.append(f"Potential code injection: {code.strip()[:100]}")
+        elif re.search(r"\.execute\s*\(\s*f[\"']", code):
+            pre_flags.append(f"Potential SQL injection (f-string execute): {code.strip()[:100]}")
+        elif re.search(r"\b(AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})\b", code):
+            pre_flags.append(f"Potential hardcoded secret: {code.strip()[:80]}")
+    pre_blk = ("\n\n[Automated Pre-Scan Alerts]\n" + "\n".join(f"- {f}" for f in pre_flags[:8])) if pre_flags else ""
     msgs = [
         {
             "role": "system",
             "content": (
                 "You are an independent Staff Code Reviewer with zero bias from the author.\n"
-                "Inspect ONLY the provided unified diff for real bugs, regressions, security flaws, "
-                "resource leaks, broken invariants, edge cases, and missing error handling.\n"
+                "Inspect ONLY the provided unified diff for real bugs, regressions, security flaws (RCE, SQLi, path traversal, secrets), "
+                "cross-subsystem concurrency/lock races (e.g. checkpoint/flush racing with writers, coarse locks blocking disjoint keys), "
+                "resource/handle leaks, broken invariants, edge cases, and missing error handling.\n"
                 "Return strictly:\n"
                 "VERDICT: APPROVE or CHANGES_REQUESTED\n"
                 "FINDINGS: bullet list with [Critical|High|Medium|Low] file:line — exact defect & fix (or 'None').\n"
                 "Zero praise, zero filler."
             ),
         },
-        {"role": "user", "content": f"Review this diff:{focus_line}\n\n```diff\n{diff_txt[:18000]}\n```"},
+        {"role": "user", "content": f"Review this diff:{focus_line}{pre_blk}\n\n```diff\n{diff_txt[:22000]}\n```"},
     ]
     c, _r, _tcs, _ = stream_llm_turn(rev_cfg, msgs, [], cancel_event, lambda *a: None)
     return (c or "VERDICT: APPROVE\n(empty reviewer response)").strip()[:4000]

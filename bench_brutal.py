@@ -284,6 +284,22 @@ def run_brutal_suite():
             assert len(lb._diag_errs) == 2 and "404" in lb._diag_errs[1]
             return "LOW_RAM NODE_OPTIONS=512MB + LiveBrowser console/404 diag verified"
 
+        # 11. Static security/favicon audit hints + edit_file closest-line recovery hint
+        def t_static_audit_and_edit_hint():
+            bad_py = os.path.join(tmp, "unsafe.py")
+            open(bad_py, "w", encoding="utf-8").write('def run(q, conn):\n    conn.execute(f"SELECT * FROM t WHERE a={q}")\n    return eval(q)\n')
+            d_py = app._run_file_diagnostics(bad_py, tmp)
+            assert "Static Audit Hints" in d_py and "eval()" in d_py and "SQL injection" in d_py, d_py
+
+            idx_html = os.path.join(tmp, "index.html")
+            open(idx_html, "w", encoding="utf-8").write("<!doctype html><html><head><title>Hi</title></head><body></body></html>")
+            d_html = app._run_file_diagnostics(idx_html, tmp)
+            assert "favicon" in d_html.lower(), d_html
+
+            res_e, msg_e = app._apply_single_edit("def alpha():\n    return 42\n", "def alpha_typo():\n    return 42\n", "pass")
+            assert res_e is None and "closest near L1" in msg_e, msg_e
+            return "eval/SQLi/favicon static hints + closest-line edit hint verified"
+
         check("1. Context pruning + placeholder-mimic guard", t_pruning_and_placeholder_guard)
         check("2. Non-vision detection + 404 recovery", t_vision_fallback_and_recovery)
         check("3. Process-tree timeout kill (0 orphans)", t_process_tree_timeout_no_orphan)
@@ -294,6 +310,7 @@ def run_brutal_suite():
         check("8. 12-thread concurrency + UI integrity", t_concurrency_and_ui_integrity)
         check("9. Orphaned tool strip + masking/cache sync", t_orphan_tool_strip_and_masking)
         check("10. Low-RAM Node cap + LiveBrowser diagnostics", t_low_ram_and_browser_diag)
+        check("11. Static security/favicon hints + edit hint", t_static_audit_and_edit_hint)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
