@@ -524,7 +524,12 @@
   .recent-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .recent-item small { color: var(--dim); font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; flex-shrink: 0; }
 
-  .msg-wrap { max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
+  .msg-wrap { max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; content-visibility: auto; contain-intrinsic-size: auto 96px; }
+  /* Eco-mode for <=8GB RAM devices: disables heavy backdrop-filter & multi-layer blur compositing */
+  html.eco-mode .composer-card, html.eco-mode .sidebar, html.eco-mode .header, html.eco-mode .set-card, html.eco-mode .modal {
+    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.18) !important;
+  }
   .msg-user {
     align-self: flex-end; max-width: 84%; background: var(--surface-2);
     border: 1px solid var(--border-2); border-radius: 14px 14px 4px 14px;
@@ -595,6 +600,7 @@
     max-width: 760px; width: 100%; margin: 0 auto;
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 9px; padding: 6px 10px; font-size: 11.5px;
+    content-visibility: auto; contain-intrinsic-size: auto 38px;
   }
   .tool-card summary {
     cursor: pointer; font-family: ui-monospace, Consolas, monospace; color: var(--muted);
@@ -3669,13 +3675,13 @@
   }
 
   function renderMessages(force = false) {
-    updateCtxMeter();
-    if (typeof activeViewTab !== "undefined") {
-      if (activeViewTab === "trajectory") renderTrajectory();
-      else if (activeViewTab === "statistics") renderStatistics();
-    }
     const box = $("messages");
     if (!activeSession || !activeSession.messages?.length) {
+      updateCtxMeter();
+      if (typeof activeViewTab !== "undefined") {
+        if (activeViewTab === "trajectory") renderTrajectory();
+        else if (activeViewTab === "statistics") renderStatistics();
+      }
       lastMsgKey = "";
       const quickHtml = `<div class="quick-row"><button class="q-pill" data-qa="audit">Audit</button><button class="q-pill" data-qa="browser">Browser</button><button class="q-pill" data-qa="swarm">Swarm</button><button class="q-pill" data-qa="approvals">Approvals</button></div>`;
       if (mode === "agent") {
@@ -3739,6 +3745,11 @@
       return;
     }
     box.dataset.committedKey = committedKey;
+    updateCtxMeter();
+    if (typeof activeViewTab !== "undefined") {
+      if (activeViewTab === "trajectory") renderTrajectory();
+      else if (activeViewTab === "statistics") renderStatistics();
+    }
     box.innerHTML = "";
     const toolMap = {}; for (const m of msgs) if (m.role === "tool") toolMap[m.tool_call_id] = m;
     // Window long sessions to keep WebView2 renderer fast (default last 50 messages)
@@ -4144,38 +4155,53 @@
     } catch (e) { $("statusLine").textContent = e.message; }
   }
 
-  let pollTimer = null, pollTick = 0;
+  let pollTimer = null, pollTick = 0, ecoModeSynced = false;
   function schedulePoll(ms) {
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(pollLoop, ms);
   }
   async function pollLoop() {
-    if (document.hidden) { schedulePoll(4000); return; }
+    if (document.hidden) { schedulePoll(8000); return; }
     if (polling) { schedulePoll(600); return; }
     polling = true;
-    let nextMs = 3500;
+    let nextMs = 5000;
     try {
       const prevRun = Object.keys(jobsMap).filter(k => jobsMap[k]?.status === "running").join(",");
       const jResp = await api("/api/jobs"); jobsMap = jResp.jobs || {};
+      if (!ecoModeSynced) {
+        ecoModeSynced = true;
+        const isLowRam = Boolean(jResp.low_ram) || (typeof navigator !== "undefined" && navigator.deviceMemory && navigator.deviceMemory <= 8);
+        if (isLowRam && !loadAppearance().glass) document.documentElement.classList.add("eco-mode");
+      }
       if (jResp.browser) renderBrowserState(jResp.browser);
       const runningIds = Object.keys(jobsMap).filter(k => jobsMap[k]?.status === "running");
       const nowRun = runningIds.join(",");
       if (prevRun !== nowRun) await loadSessions($("searchInput").value);
       if (activeId && (jobsMap[activeId]?.status === "running" || prevRun.includes(activeId))) {
-        activeSession = await api(`/api/sessions/${activeId}`);
-        if (mode === "agent") renderPlan(activeSession.plan || []);
+        const liveJob = jobsMap[activeId];
+        const isStillRunning = liveJob?.status === "running";
+        const serverCount = Number(liveJob?.msg_count ?? -1);
+        const localCount = activeSession?.messages?.length ?? -1;
+        // Delta optimization: skip full /api/sessions/<id> download when only live streaming text/detail changed!
+        const needFullFetch = !activeSession || activeSession.id !== activeId || !isStillRunning || (serverCount >= 0 && serverCount !== localCount);
+        if (needFullFetch) {
+          activeSession = await api(`/api/sessions/${activeId}`);
+          if (mode === "agent") renderPlan(activeSession.plan || []);
+        } else {
+          activeSession.job = liveJob;
+        }
         renderMessages();
         if (mode === "agent") {
-          if (jobsMap[activeId]?.status !== "running") {
+          if (!isStillRunning) {
             refreshSessionChanges();
             if ($("rpanel").classList.contains("open")) refreshFiles();
-          } else if ((pollTick % 8) === 0) {
+          } else if (needFullFetch || (pollTick % 12) === 0) {
             refreshSessionChanges();
           }
         }
       }
-      if (runningIds.length > 0) nextMs = 600;
-      if ((++pollTick % 6) === 0 || prevRun !== nowRun) refreshApprovalsBadge();
+      if (runningIds.length > 0) nextMs = 650;
+      if ((++pollTick % 8) === 0 || prevRun !== nowRun) refreshApprovalsBadge();
       updateRunControls();
     } catch {
       nextMs = 5000;

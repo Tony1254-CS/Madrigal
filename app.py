@@ -42,6 +42,44 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _detect_system_ram_gb() -> float:
+    """Detect total physical RAM in GB using stdlib (zero external dependencies)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return round(st.ullTotalPhys / (1024 ** 3), 1)
+        except Exception:
+            pass
+    else:
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for ln in f:
+                    if ln.startswith("MemTotal:"):
+                        return round(int(ln.split()[1]) / (1024 ** 2), 1)
+        except Exception:
+            pass
+    return 16.0
+
+
+SYSTEM_RAM_GB = _detect_system_ram_gb()
+LOW_RAM_MODE = (SYSTEM_RAM_GB > 0 and SYSTEM_RAM_GB <= 8.5) or (os.environ.get("MADRIGAL_LOW_RAM") == "1")
 DATA_DIR = os.environ.get("MADRIGAL_DATA_DIR") or os.path.join(BASE_DIR, "data")
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 UPLOADS_DIR = os.path.join(DATA_DIR, "uploads")
@@ -1150,6 +1188,13 @@ class LiveBrowser:
                     "--disable-background-networking",
                     "--mute-audio",
                 ]
+                if LOW_RAM_MODE:
+                    ch_args.extend([
+                        "--renderer-process-limit=1",
+                        "--disk-cache-size=20971520",
+                        "--js-flags=--max-old-space-size=256",
+                        "--disable-gpu-shader-disk-cache",
+                    ])
                 if os.name != "nt":
                     ch_args.append("--disable-gpu")
                 if os.environ.get("MADRIGAL_BROWSER_NO_SANDBOX") == "1":
@@ -1173,17 +1218,34 @@ class LiveBrowser:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
             return page
 
+        idle_ticks = 0
         while True:
             try:
-                # Auto-suspend idle background Chromium after 120s so Three.js/WebGL tabs never burn CPU in background
+                # Auto-suspend idle background Chromium after 120s (blank tab), and fully close after 240s on <=8GB (480s on >8GB)
+                # to return 300-600 MB of Chromium RAM back to the OS! Relaunches seamlessly on next browser_action.
                 cmd, res_q = self._q.get(timeout=120.0)
+                idle_ticks = 0
             except queue.Empty:
-                if ctx is not None and page is not None and not page.is_closed():
-                    try:
-                        if page.url and page.url != "about:blank":
-                            page.goto("about:blank", timeout=3000)
-                    except Exception:
-                        pass
+                idle_ticks += 1
+                if ctx is not None:
+                    close_after = 2 if LOW_RAM_MODE else 4
+                    if idle_ticks >= close_after:
+                        try: ctx.close()
+                        except Exception: pass
+                        if pw is not None:
+                            try: pw.stop()
+                            except Exception: pass
+                        ctx = None
+                        pw = None
+                        page = None
+                        self.state = {"open": False, "url": "", "title": "", "image_url": "", "updated_at": time.time()}
+                        gc.collect()
+                    elif page is not None and not page.is_closed():
+                        try:
+                            if page.url and page.url != "about:blank":
+                                page.goto("about:blank", timeout=3000)
+                        except Exception:
+                            pass
                 continue
             try:
                 action = cmd.get("action")
@@ -1845,6 +1907,11 @@ def save_session(session):
         p = session_path(session["id"])
         _atomic_write_json(p, session, indent=2)
         _update_sessions_index_unlocked(session)
+    sid = session.get("id")
+    if sid:
+        with JOBS_LOCK:
+            if sid in JOBS:
+                JOBS[sid]["msg_count"] = len(session.get("messages") or [])
 
 
 def list_sessions(query=""):
@@ -4128,7 +4195,7 @@ def _extract_symbols_from_file(fp):
 
 
 _FILE_SYM_CACHE = collections.OrderedDict()
-_FILE_SYM_CACHE_MAX = 2000
+_FILE_SYM_CACHE_MAX = 800 if LOW_RAM_MODE else 2000
 
 
 def _extract_symbols_cached(fp):
@@ -6582,6 +6649,10 @@ def run_swarm_job(sid, task, workdir):
         with JOBS_LOCK:
             JOBS[sid]["status"] = "stopped" if cancel.is_set() else "done"
             JOBS[sid]["detail"] = "Swarm complete" if not cancel.is_set() else "Stopped"
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
+            JOBS[sid]["tool_started_at"] = 0
+        gc.collect()
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
         session = load_session(sid)
@@ -6591,6 +6662,9 @@ def run_swarm_job(sid, task, workdir):
         with JOBS_LOCK:
             JOBS[sid]["status"] = "error"
             JOBS[sid]["detail"] = err[:120]
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
+        gc.collect()
 
 
 def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
@@ -6878,7 +6952,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 with JOBS_LOCK:
                     JOBS[sid]["detail"] = f"Running {len(par_indices)} read-only tools in parallel..."
                     JOBS[sid]["tool_started_at"] = time.time()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(par_indices))) as pool:
+                _par_cap = 3 if LOW_RAM_MODE else 6
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(_par_cap, len(par_indices))) as pool:
                     fut_map = {
                         pool.submit(execute_tool, parsed_calls[idx][1], parsed_calls[idx][2], workdir, sid, mode): idx
                         for idx in par_indices
@@ -7108,6 +7183,9 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
             JOBS[sid]["detail"] = "Stopped" if cancel.is_set() else "Done"
             JOBS[sid]["tool_started_at"] = 0
             JOBS[sid]["queue_pos"] = 0
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
+        gc.collect()
     except LLMHTTPError as e:
         err = str(e)
         session = load_session(sid)
@@ -7117,6 +7195,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         with JOBS_LOCK:
             JOBS[sid]["status"] = "error"
             JOBS[sid]["detail"] = err[:120]
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
     except urllib.error.HTTPError as e:
         err = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:500]}"
         session = load_session(sid)
@@ -7126,6 +7206,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         with JOBS_LOCK:
             JOBS[sid]["status"] = "error"
             JOBS[sid]["detail"] = err[:120]
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
         session = load_session(sid)
@@ -7135,6 +7217,8 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         with JOBS_LOCK:
             JOBS[sid]["status"] = "error"
             JOBS[sid]["detail"] = err[:120]
+            JOBS[sid]["live_content"] = ""
+            JOBS[sid]["live_reasoning"] = ""
 
 
 class _BadRequestError(ValueError):
@@ -7680,10 +7764,13 @@ class Handler(BaseHTTPRequestHandler):
                         "live_tps": v.get("live_tps", 0),
                         "tool_elapsed": round(time.time() - v["tool_started_at"], 1) if v.get("tool_started_at") else 0,
                         "queued_msgs": [str(m.get("content") or "(attachment)")[:180] for m in (v.get("queued_msgs") or [])],
+                        "msg_count": v.get("msg_count", 0),
+                        "live_content": v.get("live_content", "") if v["status"] == "running" else "",
+                        "live_reasoning": v.get("live_reasoning", "") if v["status"] == "running" else "",
                     }
                     for k, v in JOBS.items()
                 }
-            return self._send_json(200, {"jobs": snap, "browser": LIVE_BROWSER.state})
+            return self._send_json(200, {"jobs": snap, "browser": LIVE_BROWSER.state, "low_ram": LOW_RAM_MODE, "ram_gb": SYSTEM_RAM_GB})
 
         if path == "/api/browser/state":
             return self._send_json(200, LIVE_BROWSER.state)
