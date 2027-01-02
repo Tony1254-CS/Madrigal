@@ -312,6 +312,28 @@ def run_brutal_suite():
             assert "tailwindcss" in joined and "unsplash" in joined.lower(), h
             return "missing-Tailwind + Unsplash fragile-URL warnings fired cleanly"
 
+        # 13. PowerShell 5.1 && auto-translation + Auto-Critic per-file diff budgeting
+        def t_ps51_chain_and_critic_budget():
+            # Quoted && must be preserved untouched
+            q = app._normalize_powershell_command('echo "a && b"')
+            assert q == 'echo "a && b"', q
+            # Real execution on Windows PowerShell: passing chain + short-circuiting failing chain
+            r_ok = app.run_terminal_command("echo ONE && echo TWO", workdir=tmp, shell="powershell", timeout=15)
+            assert r_ok["ok"] and "ONE" in r_ok["output"] and "TWO" in r_ok["output"], r_ok
+            r_fail = app.run_terminal_command('python -c "import sys; sys.exit(1)" && echo SHOULD_NOT_RUN', workdir=tmp, shell="powershell", timeout=15)
+            assert (not r_fail["ok"]) and "SHOULD_NOT_RUN" not in r_fail["output"], r_fail
+            # Per-file diff budgeting preserves all files and never slices mid-line
+            big_diff = "\n".join(
+                f"--- a/src/file_{i}.tsx\n+++ b/src/file_{i}.tsx\n@@ -0,0 +1,200 @@\n" + "\n".join(f"+const v{i}_{j} = {j};" for j in range(200))
+                for i in range(8)
+            )
+            b_diff, was_b = app._budget_diff_for_review(big_diff, total_budget=16000, per_file_cap=2200)
+            assert was_b, "Expected big diff to be budgeted"
+            for i in range(8):
+                assert f"src/file_{i}.tsx" in b_diff, f"Missing file_{i} in budgeted diff"
+            assert "NOT a syntax error" in b_diff, "Missing anti-false-positive budget marker"
+            return "PS 5.1 && chain (pass + short-circuit) + 8-file Critic diff budget verified"
+
         check("1. Context pruning + placeholder-mimic guard", t_pruning_and_placeholder_guard)
         check("2. Non-vision detection + 404 recovery", t_vision_fallback_and_recovery)
         check("3. Process-tree timeout kill (0 orphans)", t_process_tree_timeout_no_orphan)
@@ -324,6 +346,7 @@ def run_brutal_suite():
         check("10. Low-RAM Node cap + LiveBrowser diagnostics", t_low_ram_and_browser_diag)
         check("11. Static security/favicon hints + edit hint", t_static_audit_and_edit_hint)
         check("12. Missing-Tailwind TSX + Unsplash detector", t_missing_tailwind_detector)
+        check("13. PS 5.1 && chaining + Critic diff budget", t_ps51_chain_and_critic_budget)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

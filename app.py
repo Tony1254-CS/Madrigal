@@ -4745,7 +4745,8 @@ def run_terminal_command(command, workdir=None, shell="auto", distro="", timeout
             run_cwd = None
             used = f"wsl:{target_distro}"
         else:
-            cmd = ["powershell", "-NoProfile", "-Command", cmd_text]
+            ps_cmd = _normalize_powershell_command(cmd_text)
+            cmd = ["powershell", "-NoProfile", "-Command", ps_cmd]
             run_cwd = wd
             used = "powershell"
         rc, stdout, stderr, timed_out = _run_subprocess_bounded(cmd, cwd=run_cwd, timeout=timeout)
@@ -6191,6 +6192,90 @@ def _select_routed_model(cfg, task_kind="main"):
     return primary
 
 
+def _normalize_powershell_command(cmd_text):
+    """Translate unquoted bash-style `A && B` chains into Windows PowerShell 5.1 safe chaining."""
+    s = str(cmd_text or "")
+    if "&&" not in s:
+        return s
+    parts = []
+    buf = []
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "`" and in_dq and i + 1 < n:
+            buf.append(ch)
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq and ch == "&" and i + 1 < n and s[i + 1] == "&":
+            seg = "".join(buf).strip()
+            if seg:
+                parts.append(seg)
+            buf = []
+            i += 2
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    if len(parts) <= 1:
+        return s
+    out = parts[-1]
+    for seg in reversed(parts[:-1]):
+        out = f"{seg}; if ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0)) {{ {out} }}"
+    return out
+
+
+def _budget_diff_for_review(diff_txt, total_budget=24000, per_file_cap=3600):
+    """Distribute review diff budget across ALL changed files on clean line boundaries (no mid-token slicing)."""
+    txt = str(diff_txt or "")
+    if len(txt) <= total_budget:
+        return txt, False
+    chunks = re.split(r"(?m)(?=^(?:--- |diff --git ))", txt)
+    chunks = [c for c in chunks if c.strip()]
+    if len(chunks) <= 1:
+        lines = txt[:total_budget].splitlines()
+        if len(lines) > 1:
+            lines = lines[:-1]
+        return "\n".join(lines) + "\n... [diff omitted beyond review budget — file on disk is complete, NOT a syntax error]", True
+    per_file = max(1200, min(per_file_cap, total_budget // len(chunks)))
+    out_parts = []
+    used = 0
+    for ch in chunks:
+        rem = total_budget - used
+        if rem <= 250:
+            header = ch.splitlines()[0][:120]
+            out_parts.append(f"{header}\n... [remaining files omitted beyond review budget — files on disk are complete]")
+            break
+        cap = min(per_file, rem)
+        if len(ch) <= cap:
+            out_parts.append(ch.rstrip("\n"))
+            used += len(ch)
+        else:
+            lines = ch[:cap].splitlines()
+            if len(lines) > 2:
+                lines = lines[:-1]
+            omitted_lines = max(1, len(ch.splitlines()) - len(lines))
+            part = "\n".join(lines) + f"\n... [{omitted_lines} more line(s) omitted for review budget — file on disk is complete, NOT a syntax error]"
+            out_parts.append(part)
+            used += len(part)
+    return "\n\n".join(out_parts), True
+
+
 def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
     """Clean-context, zero-tool independent code reviewer over session_diff or git diff."""
     diff_txt = ""
@@ -6229,6 +6314,12 @@ def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
         elif re.search(r"\b(AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})\b", code):
             pre_flags.append(f"Potential hardcoded secret: {code.strip()[:80]}")
     pre_blk = ("\n\n[Automated Pre-Scan Alerts]\n" + "\n".join(f"- {f}" for f in pre_flags[:8])) if pre_flags else ""
+    budgeted_diff, was_budgeted = _budget_diff_for_review(diff_txt, total_budget=24000, per_file_cap=3600)
+    budget_note = (
+        "\nIMPORTANT: Large diffs are budgeted per-file with '[... omitted for review budget ...]' markers. "
+        "Those files are COMPLETE on disk — NEVER report budget omission/truncation as a syntax error, incomplete file, or missing code. "
+        "Only flag real defects directly visible in the provided lines."
+    ) if was_budgeted else ""
     msgs = [
         {
             "role": "system",
@@ -6236,14 +6327,15 @@ def run_independent_code_review(workdir, sid, cfg, cancel_event, focus=""):
                 "You are an independent Staff Code Reviewer with zero bias from the author.\n"
                 "Inspect ONLY the provided unified diff for real bugs, regressions, security flaws (RCE, SQLi, path traversal, secrets), "
                 "cross-subsystem concurrency/lock races (e.g. checkpoint/flush racing with writers, coarse locks blocking disjoint keys), "
-                "resource/handle leaks, broken invariants, edge cases, and missing error handling.\n"
+                "resource/handle leaks, broken invariants, edge cases, and missing error handling."
+                f"{budget_note}\n"
                 "Return strictly:\n"
                 "VERDICT: APPROVE or CHANGES_REQUESTED\n"
                 "FINDINGS: bullet list with [Critical|High|Medium|Low] file:line — exact defect & fix (or 'None').\n"
                 "Zero praise, zero filler."
             ),
         },
-        {"role": "user", "content": f"Review this diff:{focus_line}{pre_blk}\n\n```diff\n{diff_txt[:22000]}\n```"},
+        {"role": "user", "content": f"Review this diff:{focus_line}{pre_blk}\n\n```diff\n{budgeted_diff}\n```"},
     ]
     c, _r, _tcs, _ = stream_llm_turn(rev_cfg, msgs, [], cancel_event, lambda *a: None)
     return (c or "VERDICT: APPROVE\n(empty reviewer response)").strip()[:4000]
@@ -6462,7 +6554,7 @@ def build_llm_messages(session, cfg, max_chars=None, drop_images=False, aggressi
         elif os.name == "nt":
             sys_text += (
                 f"\n\nActive local workspace (Windows): {workdir}\n"
-                "Shell tool (run_command) runs locally via PowerShell (WSL Linux not detected)."
+                "Shell tool (run_command) runs locally via Windows PowerShell 5.1 (use ';' to separate statements; '&&' is auto-translated)."
             )
         else:
             sys_text += f"\n\nActive workspace directory: {workdir}\nOS: {os.name} ({sys.platform}). Use bash syntax for run_command / run_linux_command."
@@ -7920,7 +8012,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                     or fn_args.get("task_id")
                     or cmd_norm
                 )
-                action_key = (fn, str(primary_target), str(fn_args.get("element_id") or fn_args.get("selector") or ""))
+                action_key = (fn, str(primary_target), str(fn_args.get("element_id") or fn_args.get("selector") or fn_args.get("url") or ""))
                 read_key = None
                 if fn == "read_file" and fn_args.get("path"):
                     read_key = (resolve_path(fn_args["path"], workdir), int(fn_args.get("start_line") or 1), int(fn_args.get("end_line") or 0))
