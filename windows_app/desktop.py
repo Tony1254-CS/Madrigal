@@ -139,6 +139,18 @@ def _shutdown_cleanly(server):
     except Exception:
         pass
     try:
+        sh = getattr(madrigal_app, "SHELL_SESSIONS", None)
+        if sh and hasattr(sh, "close_all"):
+            sh.close_all()
+    except Exception:
+        pass
+    try:
+        lsp = getattr(madrigal_app, "LSP_BRIDGE", None)
+        if lsp and hasattr(lsp, "close_all"):
+            lsp.close_all()
+    except Exception:
+        pass
+    try:
         server.shutdown()
         server.server_close()
     except Exception:

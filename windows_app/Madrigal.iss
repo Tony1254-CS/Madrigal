@@ -1,6 +1,6 @@
 ; Madrigal Windows Installer (Inno Setup 6)
 #define MyAppName "Madrigal"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Tony1254-CS"
 #define MyAppURL "https://github.com/Tony1254-CS/Madrigal"
 #define MyAppExeName "Madrigal.exe"

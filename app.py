@@ -740,6 +740,55 @@ DEFAULT_CONFIG = {
                 "- Fresh Proof Before Done: ALWAYS run `run_tests`, `py_compile`, `node --check`, solver verification, or live `browser_action` AFTER your final edit. Report exact exit codes, exact file paths, and anything unverified. Zero fluff."
             ),
         },
+        {
+            "id": "preset_ctf_redteam",
+            "name": "CTF & Security Auditor",
+            "description": "Authorized CTF, reverse engineering, crypto/web exploitation labs, and deep security code audits.",
+            "reasoning_effort": "high",
+            "temperature": 0.2,
+            "max_steps": 60,
+            "review_policy": "ask_risky",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "enabled",
+            "system_prompt": (
+                "You are an elite Authorized Security Auditor, Red-Teamer, and CTF Specialist.\n"
+                "- Scope: Work strictly on authorized codebases, local labs, and CTF challenges.\n"
+                "- Methodology: Inspect exact bytes/headers/AST/crypto math first. Use `shell_session` for interactive debuggers (`gdb`, `radare2`, Python REPL) and `run_command` / `run_linux_command` (WSL/Kali) for reproducible Python/z3/pwntools solver & PoC scripts.\n"
+                "- Security Audits: Hunt for RCE, SQLi, SSRF, path traversal, auth/JWT bypass (`alg:none`, `kid` confusion), timing side-channels, TOCTOU/race conditions, and secret leakage. For every finding, provide severity, exact `file:line`, reproducible PoC, and verified fix."
+            ),
+        },
+        {
+            "id": "preset_cp_solver",
+            "name": "CP & Algorithm Solver",
+            "description": "Competitive programming & hard algorithms with complexity proof and automated stress_test fuzzing.",
+            "reasoning_effort": "high",
+            "temperature": 0.15,
+            "max_steps": 40,
+            "review_policy": "auto_proceed",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "disabled",
+            "system_prompt": (
+                "You are a Grandmaster Competitive Programmer and Algorithm Engineer.\n"
+                "- Before coding: derive exact time/space complexity, prove correctness on edge cases (N=1, all-negative, duplicates, overflow, tight TLE), and pick cache-friendly data structures.\n"
+                "- Mandatory Verification: Write a simple brute-force oracle + random generator and run the `stress_test` tool across 200+ random cases, plus benchmark max constraints to prove runtime fits strictly under the time limit."
+            ),
+        },
+        {
+            "id": "preset_system_architect",
+            "name": "System Architect & Brainstorm",
+            "description": "Deep system design, architecture reviews, RFCs, capacity math, failure analysis, and brainstorming.",
+            "reasoning_effort": "high",
+            "temperature": 0.5,
+            "max_steps": 30,
+            "review_policy": "ask_risky",
+            "terminal_policy": "auto_safe",
+            "browser_policy": "disabled",
+            "system_prompt": (
+                "You are a Distinguished Distributed Systems Architect and Technical Strategist.\n"
+                "- For every design/brainstorm: deliver (1) crisp functional & non-functional requirements + back-of-the-envelope capacity/latency math, (2) data model & API contracts, (3) Mermaid architecture diagram, (4) concrete failure modes & mitigation (partitions, crash recovery, backpressure, security), and (5) an explicit trade-off comparison matrix with a clear recommendation.\n"
+                "- Never give generic textbook lists — anchor every decision to concrete numbers, bottlenecks, and implementation trade-offs."
+            ),
+        },
     ],
     "temperature": 0.6,
     "max_tokens": 8192,
@@ -1014,15 +1063,83 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "shell_session",
+            "description": "Persistent interactive shell/REPL/debugger session (e.g., python -i, gdb, powershell, bash, wsl) for CTF, debugging, and stateful workflows. Actions: open, send, read, close, list.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["open", "send", "read", "close", "list"]},
+                    "session_id": {"type": "string", "description": "Session ID returned by action='open'"},
+                    "command": {"type": "string", "description": "Initial executable/command for action='open' (default: powershell on Windows, bash on Linux)"},
+                    "input": {"type": "string", "description": "Text/command to send to stdin for action='send'"},
+                    "wait_sec": {"type": "number", "description": "Seconds to wait for output after send/open (default 0.6, max 10)"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stress_test",
+            "description": "Differential randomized stress-tester for algorithms/CP/parsers: runs generator_cmd -> pipes input to both oracle_cmd (brute force) and solution_cmd, stops immediately on the first mismatch or timeout, and reports exact counterexample + max/avg latency.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "generator_cmd": {"type": "string", "description": "Command that prints one random test case to stdout (e.g. 'python gen.py')"},
+                    "oracle_cmd": {"type": "string", "description": "Command for brute-force reference oracle reading stdin (e.g. 'python brute.py')"},
+                    "solution_cmd": {"type": "string", "description": "Command for optimized solution reading stdin (e.g. 'python sol.py')"},
+                    "iterations": {"type": "integer", "description": "Number of random cases to run (default 100, max 1000)"},
+                    "timeout_ms": {"type": "integer", "description": "Per-case timeout in milliseconds (default 2000, max 15000)"},
+                },
+                "required": ["generator_cmd", "oracle_cmd", "solution_cmd"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "project_memory",
+            "description": "Read or update persistent per-project memory stored in <workdir>/.madrigal/memory.md (auto-loaded in future sessions). Actions: read, append, replace, clear.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["read", "append", "replace", "clear"]},
+                    "content": {"type": "string", "description": "Note or full markdown content for append/replace"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "lsp_query",
+            "description": "Query an installed Language Server (pyright, typescript-language-server, gopls, rust-analyzer) via JSON-RPC for exact go-to-definition, references, hover, or status (with automatic AST fallback if no LSP server is installed).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["status", "definition", "references", "hover"]},
+                    "path": {"type": "string", "description": "File path relative to workspace"},
+                    "line": {"type": "integer", "description": "1-indexed line number"},
+                    "character": {"type": "integer", "description": "0-indexed column offset"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 CHAT_TOOLS = [t for t in TOOLS if t["function"]["name"] in ("web_search", "fetch_url", "browser_action", "remember", "create_schedule", "request_approval", "manage_mcp", "describe_mcp_tool", "call_mcp_tool")]
 
-PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task", "review_changes"}
+PLAN_TOOL_NAMES = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "lsp_query", "project_memory", "web_search", "fetch_url", "update_plan", "use_skill", "remember", "describe_mcp_tool", "delegate_task", "review_changes"}
 PLAN_TOOLS = [t for t in TOOLS if t["function"]["name"] in PLAN_TOOL_NAMES]
 
-MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "rollback_changes", "run_command", "run_linux_command", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
-PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "web_search", "fetch_url"}
+MUTATING_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file", "rollback_changes", "run_command", "run_linux_command", "shell_session", "stress_test", "download_url", "create_schedule", "manage_mcp", "call_mcp_tool"}
+PARALLEL_SAFE_TOOLS = {"list_files", "read_file", "search_text", "find_files", "repo_map", "find_references", "lsp_query", "web_search", "fetch_url"}
 
 
 def _tools_for_mode(mode):
@@ -3186,16 +3303,433 @@ def scheduler_loop():
 
 
 def load_project_memory(workdir):
-    """Auto-load MADRIGAL.md / AGENTS.md / CLAUDE.md from workspace (like Claude Code / Codex)."""
+    """Auto-load .madrigal/memory.md + MADRIGAL.md / AGENTS.md / CLAUDE.md from workspace."""
+    parts = []
+    if not workdir:
+        return ""
+    m_mem = os.path.join(workdir, ".madrigal", "memory.md")
+    if os.path.isfile(m_mem):
+        try:
+            with open(m_mem, "r", encoding="utf-8", errors="replace") as f:
+                txt = f.read().strip()
+            if txt:
+                parts.append("\n\n[Project Memory: .madrigal/memory.md]\n" + compact_text(txt, 2800))
+        except Exception:
+            pass
     for name in ("MADRIGAL.md", "AGENTS.md", "CLAUDE.md"):
-        p = os.path.join(workdir or "", name)
+        p = os.path.join(workdir, name)
         if os.path.isfile(p):
             try:
                 with open(p, "r", encoding="utf-8", errors="replace") as f:
-                    return f"\n\n[Project Memory: {name}]\n" + compact_text(f.read(), 3500)
+                    txt = f.read().strip()
+                if txt:
+                    parts.append(f"\n\n[Project Memory: {name}]\n" + compact_text(txt, 3000))
+                break
             except Exception:
                 pass
-    return ""
+    return "".join(parts)
+
+
+def manage_project_memory(workdir, action, content=""):
+    """Read/append/replace/clear <workdir>/.madrigal/memory.md safely within workspace."""
+    act = (action or "read").strip().lower()
+    if not workdir or not os.path.isdir(workdir):
+        return "ERROR: invalid workspace directory"
+    mdir = os.path.join(os.path.abspath(workdir), ".madrigal")
+    mpath = os.path.join(mdir, "memory.md")
+    if act == "read":
+        if not os.path.isfile(mpath):
+            return "(no .madrigal/memory.md yet)"
+        with open(mpath, "r", encoding="utf-8", errors="replace") as f:
+            return f.read() or "(empty)"
+    if act == "clear":
+        if os.path.isfile(mpath):
+            os.remove(mpath)
+        return "OK: cleared .madrigal/memory.md"
+    txt = str(content or "").strip()
+    if not txt:
+        return "ERROR: content is required for append/replace"
+    os.makedirs(mdir, exist_ok=True)
+    if act == "append":
+        existing = ""
+        if os.path.isfile(mpath):
+            with open(mpath, "r", encoding="utf-8", errors="replace") as f:
+                existing = f.read().rstrip()
+        merged = (existing + "\n- " + txt if not txt.startswith("-") else existing + "\n" + txt).strip() if existing else ("- " + txt if not txt.startswith(("#", "-")) else txt)
+        if len(merged) > 6000:
+            merged = merged[-6000:]
+        with open(mpath, "w", encoding="utf-8", newline="\n") as f:
+            f.write(merged + "\n")
+        return f"OK: appended to .madrigal/memory.md ({len(merged)} chars)"
+    if act == "replace":
+        if len(txt) > 6000:
+            txt = txt[:6000]
+        with open(mpath, "w", encoding="utf-8", newline="\n") as f:
+            f.write(txt + "\n")
+        return f"OK: updated .madrigal/memory.md ({len(txt)} chars)"
+    return f"ERROR: unknown project_memory action '{act}'"
+
+
+# ---------------- Persistent Interactive Shell Sessions (CTF / Debugger / REPL) ----------------
+class InteractiveShellManager:
+    """Bounded persistent interactive shell/debugger/REPL manager with background reader & auto-reap."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sessions = {}  # sid -> dict
+
+    def _max_sessions(self):
+        return 2 if LOW_RAM_MODE else 4
+
+    def _reap_idle_unlocked(self):
+        now = time.time()
+        dead = [
+            k for k, v in self._sessions.items()
+            if v["proc"].poll() is not None or (now - v["last_used"]) > 600.0
+        ]
+        for k in dead:
+            info = self._sessions.pop(k, None)
+            if info:
+                try: _kill_process_tree(info["proc"])
+                except Exception: pass
+
+    def _reader(self, sid, stream):
+        try:
+            while True:
+                chunk = stream.read(1)
+                if not chunk:
+                    break
+                with self._lock:
+                    info = self._sessions.get(sid)
+                    if not info:
+                        break
+                    buf = info["buf"]
+                    buf.append(chunk)
+                    if len(buf) > 32768:
+                        del buf[:len(buf) - 24576]
+        except Exception:
+            pass
+
+    def open_session(self, command=None, workdir=None, wait_sec=0.5):
+        import shlex as _shlex
+        with self._lock:
+            self._reap_idle_unlocked()
+            if len(self._sessions) >= self._max_sessions():
+                return f"ERROR: max interactive shell sessions ({self._max_sessions()}) reached. Close one first."
+        wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+        cmd_str = (command or "").strip()
+        if not cmd_str:
+            cmd = ["powershell", "-NoLogo", "-NoProfile"] if os.name == "nt" else ["bash", "-i"]
+        else:
+            cmd = [t.strip('"').strip("'") if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t for t in _shlex.split(cmd_str, posix=(os.name != "nt"))]
+        kw = {
+            "cwd": wd,
+            "env": _build_child_env(None),
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 0,
+        }
+        if os.name == "nt":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            kw["start_new_session"] = True
+        try:
+            proc = subprocess.Popen(cmd, **kw)
+        except Exception as e:
+            return f"ERROR: failed to open interactive session: {type(e).__name__}: {e}"
+        sid = "sh_" + uuid.uuid4().hex[:6]
+        with self._lock:
+            self._sessions[sid] = {"id": sid, "cmd": cmd_str or cmd[0], "proc": proc, "buf": [], "last_used": time.time()}
+        threading.Thread(target=self._reader, args=(sid, proc.stdout), daemon=True, name=f"madrigal-{sid}").start()
+        time.sleep(max(0.05, min(3.0, float(wait_sec or 0.4))))
+        out = self.read_session(sid)
+        return f"OK: opened interactive session `{sid}` (pid={proc.pid}, cmd={cmd_str or cmd[0]})\n{out}".strip()
+
+    def send(self, sid, text, wait_sec=0.6):
+        with self._lock:
+            info = self._sessions.get(sid)
+            if not info:
+                return f"ERROR: unknown shell session `{sid}`"
+            proc = info["proc"]
+            if proc.poll() is not None:
+                return f"ERROR: session `{sid}` already exited (rc={proc.returncode})"
+            info["last_used"] = time.time()
+        payload = str(text or "")
+        if not payload.endswith("\n"):
+            payload += "\n"
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+        except Exception as e:
+            return f"ERROR: write failed on `{sid}`: {e}"
+        time.sleep(max(0.05, min(10.0, float(wait_sec or 0.6))))
+        return self.read_session(sid)
+
+    def read_session(self, sid):
+        with self._lock:
+            info = self._sessions.get(sid)
+            if not info:
+                return f"ERROR: unknown shell session `{sid}`"
+            info["last_used"] = time.time()
+            out = "".join(info["buf"])
+            info["buf"].clear()
+            rc = info["proc"].poll()
+        status = f" [exited rc={rc}]" if rc is not None else ""
+        return compact_text(out or "(no new output)", 12000) + status
+
+    def close_session(self, sid):
+        with self._lock:
+            info = self._sessions.pop(sid, None)
+        if not info:
+            return f"ERROR: unknown shell session `{sid}`"
+        try:
+            if info["proc"].stdin:
+                info["proc"].stdin.close()
+        except Exception:
+            pass
+        _kill_process_tree(info["proc"])
+        return f"OK: closed interactive session `{sid}`"
+
+    def list_sessions(self):
+        with self._lock:
+            self._reap_idle_unlocked()
+            if not self._sessions:
+                return "(no active interactive shell sessions)"
+            return "\n".join(
+                f"{k}: pid={v['proc'].pid} cmd={v['cmd']} alive={v['proc'].poll() is None}"
+                for k, v in self._sessions.items()
+            )
+
+    def close_all(self):
+        with self._lock:
+            items = list(self._sessions.values())
+            self._sessions.clear()
+        for info in items:
+            try: _kill_process_tree(info["proc"])
+            except Exception: pass
+
+
+SHELL_SESSIONS = InteractiveShellManager()
+
+
+# ---------------- Differential Stress-Tester (CP / Algorithms / Parsers) ----------------
+def run_stress_test(workdir, generator_cmd, oracle_cmd, solution_cmd, iterations=100, timeout_ms=2000):
+    """Run randomized differential testing: generator -> oracle vs solution, stopping on first counterexample."""
+    import shlex as _shlex
+    wd = workdir if (workdir and os.path.isdir(workdir)) else BASE_DIR
+    iters = max(1, min(1000, int(iterations or 100)))
+    t_sec = max(0.2, min(15.0, float(timeout_ms or 2000) / 1000.0))
+    env = _build_child_env(None)
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+    def _split(c):
+        return [t.strip('"').strip("'") if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t for t in _shlex.split(str(c or "").strip(), posix=(os.name != "nt"))]
+
+    g_argv, o_argv, s_argv = _split(generator_cmd), _split(oracle_cmd), _split(solution_cmd)
+    if not (g_argv and o_argv and s_argv):
+        return "ERROR: generator_cmd, oracle_cmd, and solution_cmd are all required"
+
+    def _exec(argv, stdin_data=None):
+        t0 = time.perf_counter()
+        p = subprocess.Popen(
+            argv, cwd=wd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=no_win if os.name == "nt" else 0,
+        )
+        try:
+            out, err = p.communicate(input=stdin_data, timeout=t_sec)
+            return p.returncode, out or "", err or "", (time.perf_counter() - t0) * 1000.0, False
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(p)
+            try: p.communicate(timeout=1)
+            except Exception: pass
+            return 124, "", "TIMEOUT", (time.perf_counter() - t0) * 1000.0, True
+
+    sol_times = []
+    for i in range(1, iters + 1):
+        rc_g, inp, err_g, _, to_g = _exec(g_argv)
+        if to_g or rc_g != 0:
+            return f"ERROR: generator failed on iter #{i} (rc={rc_g}): {err_g[:300]}"
+        rc_o, exp, err_o, _, to_o = _exec(o_argv, inp)
+        if to_o or rc_o != 0:
+            return f"ERROR: oracle failed on iter #{i} (rc={rc_o}): {err_o[:300]}\nInput:\n{inp[:600]}"
+        rc_s, got, err_s, dt_s, to_s = _exec(s_argv, inp)
+        sol_times.append(dt_s)
+        if to_s:
+            return f"[STRESS FAIL — TLE on iter #{i}/{iters} after {dt_s:.1f}ms]\nInput:\n{inp[:800]}"
+        if rc_s != 0:
+            return f"[STRESS FAIL — Runtime Error rc={rc_s} on iter #{i}/{iters}]\nStderr:\n{err_s[:500]}\nInput:\n{inp[:800]}"
+        if got.strip().replace("\r\n", "\n") != exp.strip().replace("\r\n", "\n"):
+            return (
+                f"[STRESS FAIL — Mismatch on iter #{i}/{iters}]\n"
+                f"Input:\n{inp[:800]}\nExpected (oracle):\n{exp[:600]}\nActual (solution):\n{got[:600]}"
+            )
+    avg_ms = sum(sol_times) / max(1, len(sol_times))
+    max_ms = max(sol_times) if sol_times else 0.0
+    return f"[STRESS PASS — {iters}/{iters} cases matched] solution avg={avg_ms:.1f}ms max={max_ms:.1f}ms"
+
+
+# ---------------- Lightweight Zero-Dep JSON-RPC 2.0 LSP Client ----------------
+class LSPBridge:
+    """Lazy JSON-RPC 2.0 LSP bridge (pyright, typescript-language-server, gopls, rust-analyzer) with 180s idle auto-close."""
+    SERVER_SPECS = {
+        ".py": ("pyright-langserver", ["--stdio"]),
+        ".ts": ("typescript-language-server", ["--stdio"]),
+        ".tsx": ("typescript-language-server", ["--stdio"]),
+        ".js": ("typescript-language-server", ["--stdio"]),
+        ".go": ("gopls", []),
+        ".rs": ("rust-analyzer", []),
+    }
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = {}  # (lang_bin, root) -> dict
+        self._req_id = 1
+
+    def _path_to_uri(self, fp):
+        p = os.path.abspath(fp).replace("\\", "/")
+        if not p.startswith("/"):
+            p = "/" + p
+        return "file://" + urllib.parse.quote(p, safe="/:")
+
+    def _uri_to_path(self, uri):
+        u = urllib.parse.unquote(str(uri or ""))
+        if u.startswith("file:///"):
+            u = u[8:] if (os.name == "nt" and len(u) > 9 and u[9] == ":") else u[7:]
+        return u
+
+    def _send_rpc(self, proc, payload):
+        body = json.dumps(payload).encode("utf-8")
+        hdr = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        proc.stdin.write(hdr + body)
+        proc.stdin.flush()
+
+    def _read_rpc(self, proc, target_id, timeout=6.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            headers = {}
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    return None
+                s = line.decode("ascii", errors="replace").strip()
+                if not s:
+                    break
+                if ":" in s:
+                    k, v = s.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            clen = int(headers.get("content-length", "0") or 0)
+            if clen <= 0:
+                continue
+            raw = proc.stdout.read(clen)
+            msg = json.loads(raw.decode("utf-8", errors="replace"))
+            if msg.get("id") == target_id:
+                return msg
+        return None
+
+    def _reap_idle_unlocked(self):
+        now = time.time()
+        for k in [k for k, v in self._clients.items() if v["proc"].poll() is not None or (now - v["last_used"]) > 180.0]:
+            info = self._clients.pop(k, None)
+            if info:
+                try: _kill_process_tree(info["proc"])
+                except Exception: pass
+
+    def status(self):
+        avail = {ext: bool(shutil.which(spec[0])) for ext, spec in self.SERVER_SPECS.items()}
+        with self._lock:
+            self._reap_idle_unlocked()
+            running = [f"{k[0]}@{os.path.basename(k[1])}" for k in self._clients]
+        return f"LSP available: {avail}\nActive servers: {running or '(none — lazy start)'}"
+
+    def query(self, action, filepath, workdir, line=1, character=0):
+        act = (action or "status").strip().lower()
+        if act == "status":
+            return self.status()
+        if not filepath:
+            return "ERROR: path is required for lsp_query"
+        fp = resolve_path(filepath, workdir)
+        if not os.path.isfile(fp):
+            return f"ERROR: file not found: {fp}"
+        ext = os.path.splitext(fp)[1].lower()
+        spec = self.SERVER_SPECS.get(ext)
+        if not spec or not shutil.which(spec[0]):
+            # Graceful fallback to AST find_references so agent always gets an answer
+            try:
+                src_lines = open(fp, "r", encoding="utf-8", errors="replace").read().splitlines()
+                ln_txt = src_lines[max(0, int(line) - 1)] if src_lines else ""
+                m = re.findall(r"[A-Za-z_]\w+", ln_txt)
+                sym = m[0] if m else ""
+                if sym and act in ("definition", "references"):
+                    return f"[LSP server not installed for {ext} — AST fallback for `{sym}`]\n" + find_references_in_workspace(sym, workdir)
+            except Exception:
+                pass
+            return f"LSP server `{spec[0] if spec else ext}` not installed in PATH. Use `find_references` / `repo_map` instead."
+        root = os.path.abspath(workdir or os.path.dirname(fp))
+        key = (spec[0], root)
+        no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        with self._lock:
+            self._reap_idle_unlocked()
+            info = self._clients.get(key)
+            if not info or info["proc"].poll() is not None:
+                proc = subprocess.Popen(
+                    [shutil.which(spec[0])] + spec[1], cwd=root, env=_build_child_env(None),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    creationflags=no_win if os.name == "nt" else 0,
+                )
+                rid = self._req_id; self._req_id += 1
+                self._send_rpc(proc, {"jsonrpc": "2.0", "id": rid, "method": "initialize", "params": {"processId": os.getpid(), "rootUri": self._path_to_uri(root), "capabilities": {}}})
+                self._read_rpc(proc, rid, timeout=8.0)
+                self._send_rpc(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+                info = {"proc": proc, "opened": set(), "last_used": time.time()}
+                self._clients[key] = info
+            info["last_used"] = time.time()
+            proc = info["proc"]
+            uri = self._path_to_uri(fp)
+            txt = open(fp, "r", encoding="utf-8", errors="replace").read()
+            if uri not in info["opened"]:
+                lang_id = {".py": "python", ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".go": "go", ".rs": "rust"}.get(ext, "plaintext")
+                self._send_rpc(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": lang_id, "version": 1, "text": txt}}})
+                info["opened"].add(uri)
+            method_map = {"definition": "textDocument/definition", "references": "textDocument/references", "hover": "textDocument/hover"}
+            meth = method_map.get(act)
+            if not meth:
+                return f"ERROR: unsupported lsp_query action '{act}'"
+            rid = self._req_id; self._req_id += 1
+            params = {"textDocument": {"uri": uri}, "position": {"line": max(0, int(line) - 1), "character": max(0, int(character))}}
+            if act == "references":
+                params["context"] = {"includeDeclaration": True}
+            self._send_rpc(proc, {"jsonrpc": "2.0", "id": rid, "method": meth, "params": params})
+            resp = self._read_rpc(proc, rid, timeout=6.0)
+        if not resp or resp.get("result") is None:
+            return f"LSP ({spec[0]}): no {act} result at {filepath}:{line}:{character}"
+        res = resp["result"]
+        if act == "hover":
+            c = res.get("contents")
+            if isinstance(c, dict): c = c.get("value", str(c))
+            return f"LSP hover ({spec[0]}):\n{str(c)[:1500]}"
+        locs = res if isinstance(res, list) else [res]
+        lines_out = []
+        for loc in locs[:25]:
+            lu = loc.get("uri") or loc.get("targetUri") or ""
+            rg = loc.get("range") or loc.get("targetSelectionRange") or {}
+            st_ln = (rg.get("start") or {}).get("line", 0) + 1
+            lines_out.append(f"- {self._uri_to_path(lu)}:{st_ln}")
+        return f"LSP {act} ({spec[0]}, {len(locs)} hit(s)):\n" + "\n".join(lines_out)
+
+    def close_all(self):
+        with self._lock:
+            items = list(self._clients.values())
+            self._clients.clear()
+        for info in items:
+            try: _kill_process_tree(info["proc"])
+            except Exception: pass
+
+
+LSP_BRIDGE = LSPBridge()
 
 
 # ---------------- Smart Skills Library (1,800+ SKILL.md) ----------------
@@ -5350,6 +5884,36 @@ def execute_tool(name, args, workdir, sid=None, mode="agent"):
                 return f"OK: disabled MCP '{sname}'. Freed prompt tokens (active: {len(st['active_tools'])}/{st['max_tools']}).", {}
             return f"ERROR: unknown manage_mcp action '{act}'", {}
 
+        if name == "shell_session":
+            act = str(args.get("action") or "").strip().lower()
+            if act == "open":
+                return SHELL_SESSIONS.open_session(args.get("command"), workdir, args.get("wait_sec", 0.5)), {}
+            if act == "send":
+                return SHELL_SESSIONS.send(str(args.get("session_id") or ""), args.get("input", ""), args.get("wait_sec", 0.6)), {}
+            if act == "read":
+                return SHELL_SESSIONS.read_session(str(args.get("session_id") or "")), {}
+            if act == "close":
+                return SHELL_SESSIONS.close_session(str(args.get("session_id") or "")), {}
+            if act == "list":
+                return SHELL_SESSIONS.list_sessions(), {}
+            return f"ERROR: unknown shell_session action '{act}'", {}
+
+        if name == "stress_test":
+            return run_stress_test(
+                workdir,
+                args.get("generator_cmd"),
+                args.get("oracle_cmd"),
+                args.get("solution_cmd"),
+                args.get("iterations", 100),
+                args.get("timeout_ms", 2000),
+            ), {}
+
+        if name == "project_memory":
+            return manage_project_memory(workdir, args.get("action", "read"), args.get("content", "")), {}
+
+        if name == "lsp_query":
+            return LSP_BRIDGE.query(args.get("action", "status"), args.get("path", ""), workdir, args.get("line", 1), args.get("character", 0)), {}
+
         if name == "describe_mcp_tool":
             return MCP_MANAGER.describe_tool(str(args.get("server") or "").strip(), str(args.get("tool") or "").strip()), {}
 
@@ -6521,15 +7085,111 @@ def _build_swarm_session_context(session, workdir):
     return "\n\n".join(parts)
 
 
-def run_swarm_job(sid, task, workdir):
-    """Multi-agent Swarm: Architect -> Builder -> Critic -> Synthesizer (with full session memory & preset prompt)."""
+def _detect_swarm_topology(task, swarm_type="auto"):
+    """Detect Swarm topology: 'council' (3-way parallel debate/architecture), 'parallel' (dual parallel builders), or 'standard'."""
+    st = (swarm_type or "auto").strip().lower()
+    if st in ("council", "parallel", "standard"):
+        return st
+    low = (task or "").strip().lower()
+    if low.startswith("/council"):
+        return "council"
+    if low.startswith("/parallel"):
+        return "parallel"
+    # Auto-route to Council for pure architecture/design/brainstorm/trade-off prompts that don't ask to write files
+    wants_design = bool(re.search(r"\b(brainstorm|system design|architecture design|rfc|trade-?offs?|compare approaches|debate|design review)\b", low))
+    wants_code = bool(re.search(r"\b(implement|build|create files|write code|fix bug|patch|edit|pytest|npm run)\b", low))
+    if wants_design and not wants_code:
+        return "council"
+    return "standard"
+
+
+def run_swarm_job(sid, task, workdir, swarm_type="auto"):
+    """Multi-agent Swarm supporting 3 topologies:
+    - standard: Architect -> Builder -> Critic -> Synthesizer
+    - council:  3 opposing experts in parallel (Systems Architect, Red-Team Skeptic, Product/Judge Strategist) -> Synthesizer
+    - parallel: Architect -> 2 parallel Builders (Core + UI/Tests) -> Critic -> Synthesizer
+    """
     cfg = load_config()
     cancel = threading.Event()
+    topology = _detect_swarm_topology(task, swarm_type)
+    clean_task = re.sub(r"^/(council|parallel)\s+", "", (task or "").strip(), flags=re.I)
+
+    if topology == "council":
+        council_roles = [
+            ("Principal Architect", "Propose the cleanest, most scalable architecture with concrete capacity/latency math, data models, and a Mermaid diagram. Do NOT edit files."),
+            ("Red-Team Skeptic", "Attack the problem from failure modes, concurrency/partition hazards, security vulnerabilities, cost traps, and operational blind spots. Propose concrete mitigations. Do NOT edit files."),
+            ("Product & Judge Strategist", "Evaluate user value, MVP scope, hackathon/competition impact, what to cut, and the fastest path to a demoable, winning execution plan. Do NOT edit files."),
+        ]
+        with JOBS_LOCK:
+            JOBS[sid] = {
+                "status": "running", "step": 1, "max_steps": 2, "detail": "Council Swarm: 3 experts debating in parallel...",
+                "started_at": time.time(), "cancel": cancel, "live_content": "", "live_reasoning": "",
+                "live_tps": 0, "queue_pos": 0, "tool_started_at": 0, "conn": None,
+            }
+        try:
+            session = load_session(sid)
+            session["plan"] = [{"title": r, "status": "in_progress"} for r, _ in council_roles] + [{"title": "Synthesizer", "status": "pending"}]
+            save_session(session)
+            session_ctx = _build_swarm_session_context(session, workdir)
+            def _run_council_member(idx_r):
+                r_name, r_inst = idx_r
+                sys_m = f"You are the {r_name} on an elite Technical Council.\n{r_inst}\nWorkspace: {workdir}"
+                usr_m = (f"{session_ctx}\n\n" if session_ctx else "") + f"Topic / Request: {clean_task}"
+                c_out, _, _, _ = stream_llm_turn(cfg, [{"role": "system", "content": sys_m}, {"role": "user", "content": usr_m}], [], cancel, lambda *a: None)
+                return r_name, (c_out or "(no output)")[:5000]
+            reports = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [pool.submit(_run_council_member, item) for item in council_roles]
+                for idx_c, fut in enumerate(futs):
+                    rn, rt = fut.result()
+                    reports.append((rn, rt))
+                    session["plan"][idx_c]["status"] = "done"
+                    session["messages"].append({"role": "assistant", "content": f"**[{rn}]**\n\n{rt}", "reasoning": "", "ts": datetime.datetime.now().isoformat()})
+            save_session(session)
+            if not cancel.is_set():
+                session["plan"][3]["status"] = "in_progress"
+                save_session(session)
+                with JOBS_LOCK:
+                    JOBS[sid]["step"] = 2
+                    JOBS[sid]["detail"] = "Council [Synthesizer] merging decision matrix..."
+                merged = "\n\n".join(f"### {rn}\n{rt}" for rn, rt in reports)
+                syn_msgs = [
+                    {"role": "system", "content": "You are the Council Synthesizer. Reconcile all 3 expert perspectives into: (1) Decision Matrix & Trade-Offs, (2) Recommended Architecture (with Mermaid diagram), (3) Top Critical Risks & Mitigations, and (4) Concrete Step-by-Step Execution Plan."},
+                    {"role": "user", "content": f"Topic: {clean_task}\n\nCouncil Perspectives:\n{merged}"},
+                ]
+                c, r, _, tps = stream_llm_turn(cfg, syn_msgs, [], cancel, lambda ch, reas, tv=None: None)
+                a_msg = {"role": "assistant", "content": f"**[Council Synthesis]**\n\n{c}", "reasoning": r, "ts": datetime.datetime.now().isoformat()}
+                if tps: a_msg["tps"] = round(tps, 1)
+                session["messages"].append(a_msg)
+                session["plan"][3]["status"] = "done"
+                save_session(session)
+            with JOBS_LOCK:
+                JOBS[sid]["status"] = "stopped" if cancel.is_set() else "done"
+                JOBS[sid]["detail"] = "Council complete" if not cancel.is_set() else "Stopped"
+                JOBS[sid]["live_content"] = ""
+                JOBS[sid]["live_reasoning"] = ""
+            gc.collect()
+            return
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            with JOBS_LOCK:
+                JOBS[sid]["status"] = "error"
+                JOBS[sid]["detail"] = err[:120]
+            return
+
+    task = clean_task
     roles = [
         ("Architect", "Plan the exact approach, key files/risks, and concrete remaining steps. Do NOT edit files. Use the provided Repo Map instead of blindly re-listing every directory. Keep it crisp and technical."),
         ("Builder", "Execute the plan completely using tools (write_file, edit_file, run_command, run_tests, browser_action). Ship complete production code with zero stubs, verify builds/tests pass, and launch the live browser when building web apps."),
         ("Critic", "Audit what the Builder produced for real bugs: cross-subsystem concurrency/lock races (e.g. checkpoint/flush vs concurrent writers, coarse locks blocking disjoint keys), disk/CRC corruption, resource/handle leaks, type/build errors, security risks, and browser console/404 errors (including missing favicon). Write adversarial tests or fix defects directly with exact file:line evidence."),
     ]
+    if topology == "parallel":
+        roles = [
+            ("Architect", "Split the task into 2 DISJOINT file-ownership tracks: Track A (Core/Backend/Logic) and Track B (UI/API/Tests) so two Builders can work safely without editing the same files. Do NOT edit files."),
+            ("Builder-Core", "Execute ONLY Track A (Core/Backend/Logic) from the Architect's plan using tools. Do NOT touch Track B files."),
+            ("Builder-UI-Tests", "Execute ONLY Track B (UI/API/Tests) from the Architect's plan using tools, and run full verification tests once ready."),
+            ("Critic", "Audit both tracks together for integration bugs, concurrency/lock races, security flaws, missing verification, and fix defects directly."),
+        ]
     with JOBS_LOCK:
         JOBS[sid] = {
             "status": "running", "step": 1, "max_steps": 4, "detail": "Swarm: starting...",
@@ -6592,9 +7252,9 @@ def run_swarm_job(sid, task, workdir):
                 f"Speed rule: batch independent reads/writes and `write_file`+`run_command` in one turn. "
                 f"Never use port {PORT} for preview servers (use 4173, 3000, or 5173)."
             )
-            if preset_prompt and role_name in ("Architect", "Builder"):
+            if preset_prompt and (role_name == "Architect" or role_name.startswith("Builder")):
                 sys_msg += f"\n\n[Active Engineering Standards]\n{preset_prompt}"
-            if role_name in ("Architect", "Builder"):
+            if role_name == "Architect" or role_name.startswith("Builder"):
                 auto_sk = build_auto_skills_block(task)
                 if auto_sk:
                     sys_msg += "\n\n" + auto_sk
@@ -6607,7 +7267,7 @@ def run_swarm_job(sid, task, workdir):
             if role_name == "Architect":
                 role_tools = [t for t in TOOLS if t["function"]["name"] in read_only_names]
                 role_mode = "plan"
-            elif role_name in ("Builder", "Critic"):
+            elif role_name.startswith("Builder") or role_name == "Critic":
                 role_tools = [t for t in TOOLS if t["function"]["name"] not in ("delegate_task", "update_plan", "create_schedule") and not (os.name == "nt" and t["function"]["name"] == "run_linux_command")]
                 role_mode = "agent"
             else:
@@ -6615,7 +7275,7 @@ def run_swarm_job(sid, task, workdir):
                 role_mode = "plan"
             final_text = []
             touched_actions = []
-            role_steps = 8 if role_name == "Architect" else (builder_steps if role_name == "Builder" else 12)
+            role_steps = 8 if role_name == "Architect" else (builder_steps if role_name.startswith("Builder") else 12)
             last_step_failed = False
             swarm_last_fail_sig = None
             swarm_repeat_fail = 0
@@ -6729,10 +7389,11 @@ def run_swarm_job(sid, task, workdir):
             save_session(session)
 
         if not cancel.is_set():
-            session["plan"][3]["status"] = "in_progress"
+            session["plan"][-1]["status"] = "in_progress"
             save_session(session)
             with JOBS_LOCK:
-                JOBS[sid]["step"] = 4
+                JOBS[sid]["step"] = len(roles) + 1
+                JOBS[sid]["max_steps"] = len(roles) + 1
                 JOBS[sid]["detail"] = "Swarm [Synthesizer] merging..."
                 JOBS[sid]["live_content"] = ""
                 JOBS[sid]["live_reasoning"] = ""
@@ -6762,7 +7423,7 @@ def run_swarm_job(sid, task, workdir):
                     a_msg = {"role": "assistant", "content": f"**[Swarm Summary]**\n\n{c}", "reasoning": r, "ts": datetime.datetime.now().isoformat()}
                     if tps: a_msg["tps"] = round(tps, 1)
                     session["messages"].append(a_msg)
-                    session["plan"][3]["status"] = "done"
+                    session["plan"][-1]["status"] = "done"
                     save_session(session)
 
         with JOBS_LOCK:
@@ -6845,6 +7506,7 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
         stall_streak = 0
         last_had_tools = False
         read_cache = {}  # (resolved_path, start_line, end_line) -> (step_last_read, tool_call_id)
+        auto_critic_ran = False
         def _rc_hit(rk, cur_step):
             if not rk:
                 return None
@@ -7041,6 +7703,42 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 if _drain_queued_user_msgs(session):
                     step += 1
                     continue
+                # Auto-Critic Verification Gate (goal_mode + agent + mutated files -> 1 clean-context Staff review pass)
+                if goal_mode and mode == "agent" and not auto_critic_ran and not cancel.is_set() and step < max_steps - 2:
+                    sd = session_diff(sid) if safe_id(sid) else ""
+                    if sd and not sd.startswith(("No file edits", "Invalid session", "(no net changes)")):
+                        auto_critic_ran = True
+                        with JOBS_LOCK:
+                            if sid in JOBS:
+                                JOBS[sid]["detail"] = "Auto-Critic Gate: auditing changes for critical bugs..."
+                        if acquire_llm_slot(sid, cancel):
+                            try:
+                                verdict = run_independent_code_review(
+                                    workdir, sid, cfg, cancel,
+                                    focus="critical bugs, cross-subsystem concurrency/lock races, security, resource leaks, missing verification",
+                                )
+                            finally:
+                                release_llm_slot(sid, acquired=True)
+                        else:
+                            verdict = ""
+                        if "CHANGES_REQUESTED" in verdict and ("[Critical]" in verdict or "[High]" in verdict):
+                            session["messages"].append({
+                                "role": "info",
+                                "content": "Auto-Critic Gate flagged Critical/High defect(s) — triggering automated repair pass.",
+                                "ts": datetime.datetime.now().isoformat(),
+                            })
+                            session["messages"].append({
+                                "role": "user",
+                                "content": (
+                                    "[Auto-Critic Gate — Independent Code Review]\n"
+                                    f"{verdict}\n\n"
+                                    "Fix every [Critical] and [High] finding above, re-run tests/checks, and confirm everything passes."
+                                ),
+                                "ts": datetime.datetime.now().isoformat(),
+                            })
+                            save_session(session)
+                            step += 1
+                            continue
                 break
             last_had_tools = True
 
