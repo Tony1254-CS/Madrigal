@@ -2363,6 +2363,30 @@
               <label class="set-switch"><input type="checkbox" id="sSwarmDefault" /><span class="set-slider"></span></label>
             </div>
           </div>
+          <div class="set-card">
+            <div class="set-card-row">
+              <div>
+                <div class="set-label">Model Orchestrator (Multi-Model Routing)</div>
+                <div class="set-desc">Use one strong reasoning model for Ideas / Planning / Architecture and another fast model for Execution / Coding.</div>
+              </div>
+              <label class="set-switch"><input type="checkbox" id="sSmartRouting" /><span class="set-slider"></span></label>
+            </div>
+            <datalist id="orchModelsList"></datalist>
+            <div style="display:grid;grid-template-columns:1fr;gap:8px;margin-top:8px;">
+              <div class="field" style="margin:0;">
+                <label>Idea / Planner / Architect Model <span style="color:var(--dim);font-weight:400;">(Plan Mode, Swarm Architect/Council, Turn 0)</span></label>
+                <input id="sPlannerModel" list="orchModelsList" placeholder="Leave blank to use primary model (e.g. deepseek-reasoner)" />
+              </div>
+              <div class="field" style="margin:0;">
+                <label>Execution / Builder / Coder Model <span style="color:var(--dim);font-weight:400;">(Tool execution, Swarm Builder, fast coding)</span></label>
+                <input id="sExecutorModel" list="orchModelsList" placeholder="Leave blank to use primary model (e.g. deepseek-chat / qwen3-coder)" />
+              </div>
+              <div class="field" style="margin:0;">
+                <label>Critic / Reviewer Model <span style="color:var(--dim);font-weight:400;">(Swarm Critic, Auto-Critic Gate, /review)</span></label>
+                <input id="sReviewerModel" list="orchModelsList" placeholder="Leave blank to inherit Idea/Planner model" />
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- GENERAL -->
@@ -5959,6 +5983,17 @@
     $("sShowThinking").checked = cfg.show_thinking !== false;
     $("sAutoSkills").checked = cfg.auto_skills !== false;
     $("sSwarmDefault").checked = !!cfg.swarm_default;
+    if ($("sSmartRouting")) $("sSmartRouting").checked = !!cfg.smart_routing;
+    if ($("sPlannerModel")) $("sPlannerModel").value = cfg.planner_model || "";
+    if ($("sExecutorModel")) $("sExecutorModel").value = cfg.executor_model || "";
+    if ($("sReviewerModel")) $("sReviewerModel").value = cfg.reviewer_model || "";
+    const dl = $("orchModelsList");
+    if (dl) {
+      const mset = new Set();
+      if (cfg.model) mset.add(cfg.model);
+      Object.values(cfg.provider_models_cache || {}).forEach(arr => { if (Array.isArray(arr)) arr.forEach(m => mset.add(typeof m === "string" ? m : (m?.id || ""))); });
+      dl.innerHTML = [...mset].filter(Boolean).slice(0, 120).map(m => `<option value="${esc(m)}"></option>`).join("");
+    }
     $("sNotifySound").checked = !!cfg.notify_sound;
     $("sDefaultWorkdir").value = cfg.default_workdir || "";
     $("sWhisperModel").value = cfg.whisper_model || "base";
@@ -6004,6 +6039,10 @@
       show_thinking: $("sShowThinking").checked,
       auto_skills: $("sAutoSkills").checked,
       swarm_default: $("sSwarmDefault").checked,
+      smart_routing: $("sSmartRouting") ? $("sSmartRouting").checked : false,
+      planner_model: $("sPlannerModel") ? $("sPlannerModel").value.trim() : "",
+      executor_model: $("sExecutorModel") ? $("sExecutorModel").value.trim() : "",
+      reviewer_model: $("sReviewerModel") ? $("sReviewerModel").value.trim() : "",
       notify_sound: $("sNotifySound").checked,
       default_workdir: $("sDefaultWorkdir").value.trim(),
       whisper_model: $("sWhisperModel").value,

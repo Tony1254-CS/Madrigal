@@ -790,6 +790,11 @@ DEFAULT_CONFIG = {
             ),
         },
     ],
+    "smart_routing": False,
+    "planner_model": "",
+    "executor_model": "",
+    "reviewer_model": "",
+    "fast_model": "",
     "temperature": 0.6,
     "max_tokens": 8192,
     "context_limit": 65536,
@@ -1726,7 +1731,11 @@ def load_config():
                 print(f"[WARN] Corrupt config.json backed up to {bak}: {exc}", file=sys.stderr)
             except Exception:
                 print(f"[WARN] Failed to read config.json ({exc}); backup failed.", file=sys.stderr)
-    # Seamlessly merge any newly added built-in presets (e.g. Orchestrator, Local Beast) into existing configs
+    return _merge_builtin_presets(cfg)
+
+
+def _merge_builtin_presets(cfg):
+    """Ensure all built-in presets remain present in cfg when saving/loading."""
     existing_presets = list(cfg.get("agent_presets") or [])
     existing_ids = {p.get("id") for p in existing_presets if isinstance(p, dict)}
     for dp in DEFAULT_CONFIG.get("agent_presets") or []:
@@ -1748,7 +1757,7 @@ _ALLOWED_CONFIG_KEYS = {
     "active_preset_id", "remote_linux_url", "remote_linux_token",
     "remote_linux_enabled", "web_search_enabled", "reasoning_effort",
     "stream", "auto_compact", "auto_title", "compact_threshold",
-    "smart_routing", "fast_model",
+    "smart_routing", "fast_model", "planner_model", "executor_model", "reviewer_model",
 }
 _UI_CACHE = {"key": None, "raw": b"", "gz": b""}
 _UI_CACHE_LOCK = threading.Lock()
@@ -1959,6 +1968,8 @@ def save_config(new_cfg, restrict_keys=False):
                     merged_profs[pk] = npv
             incoming["provider_profiles"] = merged_profs
         cfg.update(incoming)
+        if "agent_presets" not in incoming:
+            _merge_builtin_presets(cfg)
         _atomic_write_json(CONFIG_PATH, _transform_config_secrets(cfg, _dpapi_encrypt), indent=2)
     return cfg
 
@@ -6097,13 +6108,22 @@ def _is_tool_failure(result_text):
 
 
 def _select_routed_model(cfg, task_kind="main"):
-    """Opt-in intelligent model routing: off by default so primary model is never swapped silently."""
+    """Opt-in Multi-Model Orchestrator: routes Idea/Planning, Execution/Coding, and Critic/Review to dedicated models."""
     primary = (cfg.get("model") or "").strip()
     if not bool(cfg.get("smart_routing")):
         return primary
+    planner = (cfg.get("planner_model") or "").strip()
+    executor = (cfg.get("executor_model") or "").strip()
+    reviewer = (cfg.get("reviewer_model") or "").strip()
     fast = (cfg.get("fast_model") or "").strip()
-    if fast and task_kind in ("summary", "subagent_research"):
-        return fast
+    if task_kind in ("plan", "architect", "council", "synthesizer"):
+        return planner or primary
+    if task_kind in ("execute", "builder"):
+        return executor or primary
+    if task_kind in ("review", "critic"):
+        return reviewer or planner or primary
+    if task_kind in ("summary", "subagent_research"):
+        return fast or executor or primary
     return primary
 
 
@@ -7135,7 +7155,9 @@ def run_swarm_job(sid, task, workdir, swarm_type="auto"):
                 r_name, r_inst = idx_r
                 sys_m = f"You are the {r_name} on an elite Technical Council.\n{r_inst}\nWorkspace: {workdir}"
                 usr_m = (f"{session_ctx}\n\n" if session_ctx else "") + f"Topic / Request: {clean_task}"
-                c_out, _, _, _ = stream_llm_turn(cfg, [{"role": "system", "content": sys_m}, {"role": "user", "content": usr_m}], [], cancel, lambda *a: None)
+                c_cfg = dict(cfg)
+                c_cfg["model"] = _select_routed_model(cfg, "critic" if "Skeptic" in r_name else "council")
+                c_out, _, _, _ = stream_llm_turn(c_cfg, [{"role": "system", "content": sys_m}, {"role": "user", "content": usr_m}], [], cancel, lambda *a: None)
                 return r_name, (c_out or "(no output)")[:5000]
             reports = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
@@ -7309,10 +7331,13 @@ def run_swarm_job(sid, task, workdir, swarm_type="auto"):
                 if not acquired:
                     break
                 try:
-                    turn_cfg = cfg
+                    turn_cfg = dict(cfg)
+                    role_kind = "architect" if role_name == "Architect" else ("builder" if role_name.startswith("Builder") else "critic")
+                    routed_m = _select_routed_model(cfg, role_kind)
+                    if routed_m:
+                        turn_cfg["model"] = routed_m
                     base_eff = (cfg.get("reasoning_effort") or "medium").strip().lower()
                     if base_eff == "high" and r_step >= 1 and not last_step_failed:
-                        turn_cfg = dict(cfg)
                         turn_cfg["reasoning_effort"] = "medium"
                     c, r, tcs, tps = stream_llm_turn(turn_cfg, msgs, role_tools, cancel, on_chunk, on_conn_r, on_tool_progress=on_swarm_tool_prog)
                 finally:
@@ -7645,10 +7670,18 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                         active_tools = list(base_tools) + (MCP_MANAGER.get_openai_tools() if cfg.get("mcp_eager_tools") else [])
                         # Adaptive reasoning effort: preserve configured high effort on turn 0, plan mode, or after any failure;
                         # step down to medium on routine follow-up turns so simple edit/server/browser calls don't stall for 6-8s.
-                        turn_cfg = cfg
+                        turn_cfg = dict(cfg)
+                        if bool(cfg.get("smart_routing")):
+                            rk = "plan" if (mode == "plan" or (mode == "agent" and step == 0)) else ("execute" if mode == "agent" else "main")
+                            rm = _select_routed_model(cfg, rk)
+                            if rm and rm != turn_cfg.get("model"):
+                                turn_cfg["model"] = rm
+                                with JOBS_LOCK:
+                                    if sid in JOBS:
+                                        tag = "Idea" if rk == "plan" else "Exec"
+                                        JOBS[sid]["detail"] = f"Thinking ({tag}: {rm.split('/')[-1]})..."
                         base_effort = (cfg.get("reasoning_effort") or "medium").strip().lower()
                         if mode == "agent" and base_effort == "high" and step >= 1 and repeat_fail_count == 0 and stall_streak == 0:
-                            turn_cfg = dict(cfg)
                             turn_cfg["reasoning_effort"] = "medium"
                         content, reasoning, tool_calls, tps = stream_llm_turn(turn_cfg, llm_msgs, active_tools, cancel, on_chunk, on_conn, on_tool_progress=on_tool_progress)
                         last_ctx_err = None
