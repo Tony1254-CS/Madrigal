@@ -300,6 +300,18 @@ def run_brutal_suite():
             assert res_e is None and "closest near L1" in msg_e, msg_e
             return "eval/SQLi/favicon static hints + closest-line edit hint verified"
 
+        # 12. Missing-Tailwind TSX detector + Unsplash warning
+        def t_missing_tailwind_detector():
+            web_dir = os.path.join(tmp, "tw_check")
+            os.makedirs(web_dir, exist_ok=True)
+            open(os.path.join(web_dir, "package.json"), "w", encoding="utf-8").write('{"name":"demo","dependencies":{"react":"19.0.0"}}')
+            comp = os.path.join(web_dir, "Hero.tsx")
+            open(comp, "w", encoding="utf-8").write('export function Hero(){ return <div className="flex grid px-6 py-4 bg-slate-900 text-white rounded-xl"><img src="https://images.unsplash.com/photo-1"/></div>; }\n')
+            h = app._static_file_audit_hints(comp)
+            joined = "\n".join(h)
+            assert "tailwindcss" in joined and "unsplash" in joined.lower(), h
+            return "missing-Tailwind + Unsplash fragile-URL warnings fired cleanly"
+
         check("1. Context pruning + placeholder-mimic guard", t_pruning_and_placeholder_guard)
         check("2. Non-vision detection + 404 recovery", t_vision_fallback_and_recovery)
         check("3. Process-tree timeout kill (0 orphans)", t_process_tree_timeout_no_orphan)
@@ -311,6 +323,7 @@ def run_brutal_suite():
         check("9. Orphaned tool strip + masking/cache sync", t_orphan_tool_strip_and_masking)
         check("10. Low-RAM Node cap + LiveBrowser diagnostics", t_low_ram_and_browser_diag)
         check("11. Static security/favicon hints + edit hint", t_static_audit_and_edit_hint)
+        check("12. Missing-Tailwind TSX + Unsplash detector", t_missing_tailwind_detector)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

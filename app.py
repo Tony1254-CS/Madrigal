@@ -1295,6 +1295,40 @@ class LiveBrowser:
         except Exception:
             pass
 
+    def _visual_health_audit(self, page):
+        """Fast (<10ms) DOM visual-health check catching broken images, clipped text, horizontal overflow, and collapsed canvases."""
+        js = """() => {
+            const issues = [];
+            const brokenImgs = [...document.querySelectorAll('img')].filter(i => i.complete && i.naturalWidth === 0).map(i => (i.getAttribute('src') || '').slice(0, 70));
+            if (brokenImgs.length) issues.push(`${brokenImgs.length} broken <img> element(s) (naturalWidth=0): ${brokenImgs.slice(0, 3).join(', ')} — replace with local SVG/assets or working URLs`);
+            const sw = document.documentElement.scrollWidth, iw = window.innerWidth;
+            if (sw > iw + 4) issues.push(`Horizontal page overflow: scrollWidth=${sw}px > viewport=${iw}px`);
+            const clipped = [];
+            for (const el of document.querySelectorAll('h1, h2, h3, button, a, [class*="card"], [class*="badge"]')) {
+                const st = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                if (r.width < 20 || r.height < 10 || st.visibility === 'hidden' || st.display === 'none') continue;
+                if ((st.overflowX === 'hidden' || st.overflow === 'hidden') && el.scrollWidth > el.clientWidth + 6 && st.textOverflow !== 'ellipsis') {
+                    const t = (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 35);
+                    if (t) clipped.push(`"${t}" (${el.scrollWidth}px > ${el.clientWidth}px)`);
+                    if (clipped.length >= 3) break;
+                }
+            }
+            if (clipped.length) issues.push(`Clipped text detected: ${clipped.join('; ')}`);
+            for (const c of document.querySelectorAll('canvas')) {
+                const r = c.getBoundingClientRect();
+                if (r.width < 80 || r.height < 80) {
+                    issues.push(`Collapsed <canvas> (${Math.round(r.width)}x${Math.round(r.height)}px)`);
+                    break;
+                }
+            }
+            return issues;
+        }"""
+        try:
+            return page.evaluate(js) or []
+        except Exception:
+            return []
+
     def _describe(self, page, prefix=""):
         title = page.title()
         body = compact_text(page.inner_text("body") or "", 6000)
@@ -1306,7 +1340,10 @@ class LiveBrowser:
         errs = list(getattr(self, "_diag_errs", []))
         if errs:
             self._diag_errs.clear()
-            diag_blk = "\n\n[Browser Diagnostics — " + str(len(errs)) + " error(s) detected]\n" + "\n".join(f"- {e}" for e in errs[:8])
+            diag_blk += "\n\n[Browser Diagnostics — " + str(len(errs)) + " error(s) detected]\n" + "\n".join(f"- {e}" for e in errs[:8])
+        vis_issues = self._visual_health_audit(page)
+        if vis_issues:
+            diag_blk += "\n\n[Browser Visual Audit — " + str(len(vis_issues)) + " layout/asset issue(s) to fix]\n" + "\n".join(f"- {v}" for v in vis_issues[:6])
         return {"text": f"{head}URL: {page.url}\nTitle: {title}{diag_blk}\n\nInteractive elements:\n{els}\n\nPage text:\n{body}", "image": fn, "image_url": iurl}
 
     def _locate(self, page, cmd):
@@ -5042,6 +5079,20 @@ def _static_file_audit_hints(filepath):
     elif base == "index.html":
         if not re.search(r'<link[^>]+rel=["\'](?:shortcut\s+)?icon["\']', txt, re.I):
             hints.append('index.html missing <link rel="icon" ...> (causes /favicon.ico 404 console error; add inline SVG data-URI favicon)')
+    elif ext in (".tsx", ".jsx"):
+        tw_hits = re.findall(r'\b(?:flex|grid|px-\d|py-\d|bg-[a-z]+-\d|text-[a-z]+-\d|rounded-(?:lg|xl|2xl|full))\b', txt)
+        if len(tw_hits) >= 4:
+            pkg_dir, pkg_path = _find_nearest_file(os.path.dirname(os.path.abspath(filepath)), ("package.json",))
+            if pkg_path:
+                try:
+                    pkg = json.loads(open(pkg_path, "r", encoding="utf-8", errors="replace").read())
+                    all_deps = set((pkg.get("dependencies") or {}).keys()) | set((pkg.get("devDependencies") or {}).keys())
+                    if "tailwindcss" not in all_deps:
+                        hints.append("JSX uses Tailwind utility classes, but `tailwindcss` is NOT installed in package.json! Install `tailwindcss` (and `@tailwindcss/vite`) or write standard CSS.")
+                except Exception:
+                    pass
+        if "images.unsplash.com" in txt:
+            hints.append("Hardcoded `images.unsplash.com` URLs often fail/404 in local previews — prefer local SVG/Canvas/generated assets or verify naturalWidth > 0 in browser_action.")
     return hints[:5]
 
 
