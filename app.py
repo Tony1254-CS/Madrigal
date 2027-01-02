@@ -7050,10 +7050,10 @@ def run_job(sid, mode, workdir, goal_mode=False, persona="default"):
                 primary_target = (
                     fn_args.get("action")
                     or fn_args.get("url")
-                    or fn_args.get("path")
                     or fn_args.get("query")
                     or fn_args.get("pattern")
                     or fn_args.get("symbol")
+                    or fn_args.get("path")
                     or fn_args.get("name")
                     or fn_args.get("target")
                     or fn_args.get("task_id")
