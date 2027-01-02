@@ -602,6 +602,43 @@
     border-radius: 9px; padding: 6px 10px; font-size: 11.5px;
     content-visibility: auto; contain-intrinsic-size: auto 38px;
   }
+  /* Antigravity-style auto-minimizing collapsible tool activity group */
+  .tool-group {
+    max-width: 760px; width: 100%; margin: 2px auto 6px;
+    content-visibility: auto; contain-intrinsic-size: auto 30px;
+  }
+  .tool-group > summary {
+    list-style: none; cursor: pointer; user-select: none;
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 2px; font-size: 12.5px; color: var(--muted);
+    transition: color 0.14s ease;
+  }
+  .tool-group > summary::-webkit-details-marker { display: none; }
+  .tool-group > summary:hover { color: var(--text); }
+  .tool-group > summary .tg-chev { font-size: 11px; opacity: 0.65; transition: transform 0.15s ease; display: inline-block; }
+  .tool-group[open] > summary .tg-chev { transform: rotate(90deg); }
+  .tool-group > summary .tg-cnt { font-size: 11px; color: var(--dim); font-family: ui-monospace, Consolas, monospace; }
+  .tool-group-body {
+    margin: 4px 0 6px 8px; padding-left: 12px;
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .tool-row { font-size: 12px; color: var(--muted); }
+  .tool-row > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 7px;
+    padding: 3px 4px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .tool-row > summary::-webkit-details-marker { display: none; }
+  .tool-row > summary:hover { background: rgba(255,255,255,0.035); color: var(--text); }
+  .tool-row > summary .tr-verb { color: var(--dim); font-size: 11.5px; flex-shrink: 0; }
+  .tool-row > summary .tr-target { color: var(--text); font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+  .tool-row > summary .tr-chev { margin-left: auto; font-size: 11px; color: var(--dim); opacity: 0.6; flex-shrink: 0; }
+  .tool-row > pre {
+    margin: 4px 0 6px 14px; padding: 8px 10px; border-radius: 8px;
+    background: var(--code-bg); border: 1px solid var(--border);
+    overflow: auto; max-height: 220px; white-space: pre-wrap;
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted);
+  }
   .tool-card summary {
     cursor: pointer; font-family: ui-monospace, Consolas, monospace; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 7px;
@@ -3789,16 +3826,104 @@
       box.appendChild(moreBtn);
     }
 
+    const openGroups = (activeSession._openToolGroups = activeSession._openToolGroups || new Set());
+    const parseTcArgs = (tc) => {
+      try { return typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments || "{}") : (tc.function?.arguments || {}); } catch { return {}; }
+    };
+    const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || String(p || "");
+    const describeTc = (tc) => {
+      const fn = tc.function?.name || "tool";
+      const a = parseTcArgs(tc);
+      if (fn === "read_file") {
+        const ln = (a.start_line || a.end_line) ? ` #L${a.start_line || 1}${a.end_line ? `-L${a.end_line}` : ""}` : "";
+        return { cat: "read", verb: "Analyzed", target: `${baseName(a.path) || "file"}${ln}` };
+      }
+      if (fn === "edit_file") return { cat: "edit", verb: "Edited", target: baseName(a.path) || "file" };
+      if (fn === "write_file") return { cat: "edit", verb: "Wrote", target: baseName(a.path) || "file" };
+      if (fn === "apply_patch") return { cat: "edit", verb: "Patched", target: "unified diff" };
+      if (fn === "delete_file") return { cat: "edit", verb: "Deleted", target: baseName(a.path) || "file" };
+      if (fn === "move_file") return { cat: "edit", verb: "Moved", target: `${baseName(a.src)} -> ${baseName(a.dst)}` };
+      if (fn === "run_command" || fn === "run_linux_command") return { cat: "cmd", verb: "Ran", target: String(a.command || "command").replace(/\s+/g, " ").slice(0, 58) };
+      if (fn === "run_tests") return { cat: "cmd", verb: "Ran tests", target: a.target || "suite" };
+      if (fn === "stress_test") return { cat: "cmd", verb: "Stress tested", target: `${a.iterations || 100} cases` };
+      if (fn === "shell_session") return { cat: "cmd", verb: "Shell", target: `${a.action || "exec"} ${String(a.input || a.command || "").slice(0, 42)}`.trim() };
+      if (fn === "search_text" || fn === "find_references" || fn === "find_files") return { cat: "read", verb: "Searched", target: a.query || a.symbol || a.pattern || baseName(a.path) || "workspace" };
+      if (fn === "list_files" || fn === "repo_map") return { cat: "read", verb: "Explored", target: baseName(a.path || a.subpath) || "workspace" };
+      if (fn === "browser_action") return { cat: "browser", verb: "Browser", target: `${a.action || "open"} ${a.url || ""}`.trim().slice(0, 55) };
+      if (fn === "update_plan") return { cat: "plan", verb: "Updated plan", target: `${(a.steps || []).length} steps` };
+      if (fn === "review_changes") return { cat: "read", verb: "Reviewed", target: a.focus || "diff" };
+      if (fn === "project_memory") return { cat: "edit", verb: "Memory", target: a.action || "update" };
+      if (fn === "lsp_query") return { cat: "read", verb: "LSP", target: `${a.action || "query"} ${baseName(a.path)}`.trim() };
+      return { cat: "other", verb: fn, target: baseName(a.path || a.url || a.query || a.name || "") };
+    };
+    let pendingTools = [];
+    let pendingGroupId = "";
+    const flushToolGroup = (isActiveTail = false) => {
+      if (!pendingTools.length) return;
+      const items = pendingTools;
+      const gid = pendingGroupId;
+      pendingTools = [];
+      pendingGroupId = "";
+      const counts = { read: 0, edit: 0, cmd: 0, browser: 0, other: 0 };
+      let anyWait = false, anyErr = false;
+      const parsedItems = items.map(tc => {
+        const info = describeTc(tc);
+        const res = toolMap[tc.id];
+        if (!res) anyWait = true;
+        else if (/^(ERROR:|\[.*FAIL)/i.test(String(res.content || "").trim())) anyErr = true;
+        if (info.cat !== "plan") counts[info.cat] = (counts[info.cat] || 0) + 1;
+        return { tc, info, res };
+      });
+      const summaryParts = [];
+      if (counts.read) summaryParts.push(`Explored ${counts.read === 1 ? "file" : `${counts.read} files`}`);
+      if (counts.edit) summaryParts.push(`edited ${counts.edit === 1 ? "file" : `${counts.edit} files`}`);
+      if (counts.cmd) summaryParts.push(`ran ${counts.cmd === 1 ? "command" : `${counts.cmd} commands`}`);
+      if (counts.browser) summaryParts.push(`browser (${counts.browser})`);
+      if (!summaryParts.length) summaryParts.push(`${items.length} step${items.length === 1 ? "" : "s"}`);
+      let sumLabel = summaryParts.join(", ");
+      sumLabel = sumLabel.charAt(0).toUpperCase() + sumLabel.slice(1);
+      const grp = document.createElement("details");
+      grp.className = "tool-group";
+      // Auto-minimize! Only open if user explicitly expanded this group
+      if (openGroups.has(gid)) grp.open = true;
+      grp.ontoggle = () => { if (grp.open) openGroups.add(gid); else openGroups.delete(gid); };
+      const dotCls = anyWait ? "wait" : (anyErr ? "err" : "");
+      const liveHint = (isActiveTail && anyWait && isRun && lj.tool_elapsed > 0) ? `<span class="tg-cnt">${lj.tool_elapsed}s</span>` : `<span class="tg-cnt">· ${items.length}</span>`;
+      grp.innerHTML = `<summary><span class="t-dot ${dotCls}" style="${anyErr && !anyWait ? "background:var(--err);" : ""}"></span><span>${esc(sumLabel)}</span>${liveHint}<span class="tg-chev">›</span></summary><div class="tool-group-body"></div>`;
+      const body = grp.querySelector(".tool-group-body");
+      for (const { tc, info, res } of parsedItems) {
+        const tname = tc.function?.name || "tool";
+        const row = document.createElement("details");
+        row.className = "tool-row";
+        const shot = res?.image_url ? `<a href="${esc(res.image_url)}" target="_blank" rel="noopener noreferrer"><img class="tool-shot" src="${esc(res.image_url)}" /></a>` : "";
+        const canUndo = res && (tname === "write_file" || tname === "edit_file") && activeId && !isRun;
+        const undoBtn = canUndo ? `<button class="tool-undo" type="button" data-undo-tool="1">Undo</button>` : "";
+        const rowErr = res && /^(ERROR:|\[.*FAIL)/i.test(String(res.content || "").trim());
+        row.innerHTML = `<summary><span class="t-dot ${res ? "" : "wait"}" style="${rowErr ? "background:var(--err);" : ""}"></span><span class="tr-verb">${esc(info.verb)}</span><span class="tr-target">${esc(info.target)}</span>${undoBtn}<span class="tr-chev">›</span></summary>${shot}<pre>${esc(res ? res.content : "Running...")}</pre>`;
+        const ub = row.querySelector("[data-undo-tool]");
+        if (ub) ub.onclick = async (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const u = await api(`/api/sessions/${activeId}/undo`, { method: "POST" });
+          $("statusLine").textContent = u.ok ? `Undid ${u.restored.split(/[\\/]/).pop()}` : u.error;
+          if (u.ok && $("rpanel").classList.contains("open")) refreshFiles();
+        };
+        body.appendChild(row);
+      }
+      box.appendChild(grp);
+    };
+
     for (let mi = startIdx; mi < msgs.length; mi++) {
       const m = msgs[mi];
       if (m.role === "tool" || m.hidden_obs) continue;
       if (m.role === "info") {
+        flushToolGroup(false);
         const w = document.createElement("div"); w.className = "msg-wrap";
         w.innerHTML = `<div class="msg-info">${esc(m.content)}</div>`;
         box.appendChild(w);
         continue;
       }
       if (m.role === "user") {
+        flushToolGroup(false);
         const w = document.createElement("div"); w.className = "msg-wrap";
         let attHtml = "";
         if (m.attachments?.length) {
@@ -3827,10 +3952,12 @@
         };
         wireCopy(w); box.appendChild(w);
       } else if (m.role === "error") {
+        flushToolGroup(false);
         const w = document.createElement("div"); w.className = "msg-wrap";
         w.innerHTML = `<div class="msg-error">${esc(m.content)}</div>`; box.appendChild(w);
       } else if (m.role === "assistant") {
         if (m.reasoning || m.content) {
+          flushToolGroup(false);
           const w = document.createElement("div"); w.className = "msg-wrap";
           const isLast = (mi === msgs.length - 1);
           let inner = `<div class="msg-assistant">`;
@@ -3843,26 +3970,13 @@
           if (rb) rb.onclick = async () => { let ui = mi - 1; while (ui >= 0 && msgs[ui].role !== "user") ui--; if (ui < 0) return; const prev = msgs[ui].content || ""; await fetch(`/api/sessions/${activeId}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ truncate_to: ui }) }); $("input").value = prev; send(); };
           wireCopy(w); box.appendChild(w);
         }
-        for (const tc of m.tool_calls || []) {
-          const res = toolMap[tc.id], card = document.createElement("details");
-          const tname = tc.function?.name || "tool";
-          card.className = "tool-card";
-          const shot = res?.image_url ? `<a href="${esc(res.image_url)}" target="_blank" rel="noopener noreferrer"><img class="tool-shot" src="${esc(res.image_url)}" /></a>` : "";
-          const canUndo = res && (tname === "write_file" || tname === "edit_file") && activeId && !isRun;
-          const undoBtn = canUndo ? `<button class="tool-undo" type="button" data-undo-tool="1">Undo</button>` : "";
-          const activeTimer = (!res && isRun && lj.tool_elapsed > 0) ? `<span style="color:var(--dim);font-size:10.5px;margin-left:auto;">${lj.tool_elapsed}s</span>` : "";
-          card.innerHTML = `<summary><span class="t-dot ${res ? "" : "wait"}"></span><span>${esc(tname)}</span>${activeTimer}${undoBtn}</summary>${shot}<pre>${esc(res ? res.content : "...")}</pre>`;
-          const ub = card.querySelector("[data-undo-tool]");
-          if (ub) ub.onclick = async (e) => {
-            e.preventDefault(); e.stopPropagation();
-            const u = await api(`/api/sessions/${activeId}/undo`, { method: "POST" });
-            $("statusLine").textContent = u.ok ? `Undid ${u.restored.split(/[\\/]/).pop()}` : u.error;
-            if (u.ok && $("rpanel").classList.contains("open")) refreshFiles();
-          };
-          box.appendChild(card);
+        if ((m.tool_calls || []).length) {
+          if (!pendingGroupId) pendingGroupId = `tg_${mi}`;
+          for (const tc of m.tool_calls) pendingTools.push(tc);
         }
       }
     }
+    flushToolGroup(true);
     if (isRun) {
       const w = document.createElement("div"); w.id = "liveStreamWrap"; w.className = "msg-wrap";
       w.innerHTML = buildLiveHtml();
